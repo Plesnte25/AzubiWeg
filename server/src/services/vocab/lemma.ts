@@ -57,7 +57,8 @@ export function lemmaAction(front: string, meaning: string | null, entries: Dict
     (f) => f.form === front && f.lemma !== front && INFLECTION_TAG.test(f.tags ?? "") && (pos === null ? !!meaning?.includes(f.lemma) : pos === f.lemmaPos),
   );
   if (form) {
-    const desc = form.tags ? `${form.tags} of ${form.lemma}` : `form of ${form.lemma}`;
+    // an adjective ending's five tags ("feminine, nominative, singular, strong, without-article") don't fit a card
+    const desc = form.lemmaPos === "adj" && !/compar|superl/.test(form.tags ?? "") ? `form of ${form.lemma}` : form.tags ? `${form.tags} of ${form.lemma}` : `form of ${form.lemma}`;
     return { kind: "merge", lemma: form.lemma, formNote: `${front} = ${desc}` };
   }
   return { kind: "keep" };

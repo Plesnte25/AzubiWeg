@@ -114,10 +114,16 @@ export function resolutionTitles(word: string): string[] {
 // name/interjection homograph by default.
 const POS_PRIORITY = ["noun", "verb", "adj", "adv", "name", "interjection"];
 
+/** An entry with a real gloss, not just a grammar label left in an already-imported row ("strong/mixed nominative/
+ * accusative feminine singular" on "wichtige"); such an entry is an inflected form, resolved via its lemma instead. */
+export function hasRealMeaning(e: { meaning: string | null }): boolean {
+  return !!e.meaning && !isFormOfMeaning(e.meaning);
+}
+
 export async function findEntriesByHeadword(headwordLower: string): Promise<KaikkiEntry[]> {
   const rows = await prisma.kaikkiEntry.findMany({ where: { headwordLower } });
   return rows.sort((a, b) => {
-    const hasMeaning = Number(!!b.meaning) - Number(!!a.meaning);
+    const hasMeaning = Number(hasRealMeaning(b)) - Number(hasRealMeaning(a));
     if (hasMeaning !== 0) return hasMeaning;
     const ai = POS_PRIORITY.indexOf(a.pos);
     const bi = POS_PRIORITY.indexOf(b.pos);
@@ -172,7 +178,7 @@ export function selectExactCaseEntries<T extends { headword: string }>(entries: 
  * kaikki.org cutover, same class of noise the old wikitext pipeline's
  * `pieces[1]![1].length > 40` check existed to drop). */
 export function combineMeaning(entries: KaikkiEntry[]): { meaning: string | null; ambiguous: boolean } {
-  const withMeaning = entries.filter((e) => e.meaning);
+  const withMeaning = entries.filter(hasRealMeaning);
   if (!withMeaning.length) return { meaning: null, ambiguous: false };
   const posLabel: Record<string, string> = {
     noun: "Noun",
@@ -285,10 +291,13 @@ async function resolveViaKaikki(word: string): Promise<Resolution> {
     }
   }
   for (const candidate of resolutionTitles(word)) {
-    const form = await prisma.kaikkiForm.findFirst({
+    // the form spelled exactly as typed first: "verwandte" is the adjective verwandt's form before Verwandter's plural
+    const forms = await prisma.kaikkiForm.findMany({
       where: { formLower: candidate.toLowerCase() },
       include: { entry: true },
+      take: 20,
     });
+    const form = forms.find((f) => f.form === candidate && hasRealMeaning(f.entry)) ?? forms.find((f) => f.form === candidate) ?? forms[0];
     if (form) {
       const entries = await findEntriesByHeadword(form.entry.headwordLower);
       if (entries.length > 0) hasGermanEntry = true;
@@ -700,7 +709,9 @@ export function formOfTargets(meaning: string): string[] {
 // Label-only extras: "first/third-person singular subjunctive I" (werde, werdest…) slipped past the plain term
 // list on its "first/" and roman numeral, and became the published meaning of "werde". Never valid on their own
 // (the >=2-term rule still applies), so they can't swallow a real gloss either.
-const LABEL_TERM_RE = `${GRAMMATICAL_TERM_RE}|first|second|third|i|ii`;
+// Adjective-ending labels too: "wichtige"/"verwandte" got their own entries glossed only "strong/mixed
+// nominative/accusative feminine singular", and that label was published as the meaning (user, 2026-11-29).
+const LABEL_TERM_RE = `${GRAMMATICAL_TERM_RE}|first|second|third|i|ii|strong|weak|mixed|masculine|feminine|neuter|without-article|with-article|definite|indefinite|attributive|predicative|positive|degree|all-gender|and`;
 const BARE_GRAMMATICAL_FRAGMENT_RE = new RegExp(
   `^(?:(?:${LABEL_TERM_RE})[\\s/,]+){1,}(?:${LABEL_TERM_RE})$`,
   "i",

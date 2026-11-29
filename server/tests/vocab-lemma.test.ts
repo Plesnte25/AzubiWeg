@@ -48,3 +48,20 @@ describe("lemmaAction", () => {
     expect(lemmaAction("Radiomoderatorin", "(Noun) radio presenter", [], [])).toEqual({ kind: "keep" });
   });
 });
+
+describe("lemmaAction on an adjective form", () => {
+  it("follows a form whose own entry has only a grammar label (passed as null)", () => {
+    const entries = [{ headword: "wichtige", pos: "adj", meaning: null }];
+    const forms = [{ form: "wichtige", tags: "feminine, nominative, singular, strong, without-article", lemma: "wichtig", lemmaPos: "adj" }];
+    expect(lemmaAction("wichtige", "(Adjective) strong/mixed nominative/accusative feminine singular", entries, forms)).toMatchObject({
+      kind: "merge", lemma: "wichtig",
+    });
+  });
+  it("picks the form of the card's own word class", () => {
+    const forms = [
+      { form: "verwandte", tags: "past", lemma: "verwenden", lemmaPos: "verb" },
+      { form: "verwandte", tags: "feminine, nominative, singular, strong, without-article", lemma: "verwandt", lemmaPos: "adj" },
+    ];
+    expect(lemmaAction("verwandte", "(Adjective) strong/mixed nominative/accusative feminine singular", [], forms)).toMatchObject({ lemma: "verwandt" });
+  });
+});

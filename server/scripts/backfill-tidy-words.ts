@@ -1,10 +1,11 @@
 /**
- * One-off tidy of every saved word (user, 2026-11-29). Dry-run by default; prints what it would change.
+ * One-off tidy of every saved word (user, 2026-11-29). Dry-run by default; prints what it would change. Safe to re-run.
  *
  * 1. Dictionary forms only. A card whose front is an inflected form joins its lemma's card as a form note
  *    ("Antworten = plural of Antwort"), the way a newly typed form already does; one in the wrong case is recased
- *    ("Antworten" with a verb meaning -> "antworten"). A form whose lemma has no card yet is only listed: add the
- *    lemma in the app and the form folds in. Merging drops the form card's own review history.
+ *    ("Antworten" with a verb meaning -> "antworten"). A form whose lemma has no card yet becomes that lemma's card
+ *    ("wichtige", meaning "strong/mixed nominative/accusative feminine singular" -> "wichtig", "important"), keeping
+ *    its review history. Merging drops the form card's own review history.
  * 2. Short meanings: compactMeaning (three synonyms, no asides, a second sense only if it fits).
  * 3. Short examples: a long example is swapped for a short one (the dictionary's own, else Tatoeba), or removed.
  * 4. One voice: a Commons recording is replaced by the app's TTS file.
@@ -17,10 +18,14 @@
 import "dotenv/config";
 import { copyFile, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import type { Word } from "@prisma/client";
+import { Prisma, type Word } from "@prisma/client";
 import { prisma } from "../src/db.js";
 import { isTtsAudioPath, synthesizeTts } from "../src/services/enrichment/audio.js";
-import { cleanExampleTranslation, compactMeaning, findPrimaryEntry, isPedagogicalExample } from "../src/services/enrichment/kaikki.js";
+import { nounGrammarNote } from "../src/services/enrichment/index.js";
+import {
+  cleanExampleTranslation, combineMeaning, compactMeaning, findEntriesByHeadword, findPrimaryEntry, hasRealMeaning, isPedagogicalExample,
+  selectExactCaseEntries,
+} from "../src/services/enrichment/kaikki.js";
 import { findTatoebaExample, isSimpleExample, wordForms } from "../src/services/enrichment/tatoeba.js";
 import { type CardCuration, type CardFields, formatCardLine, shouldProtectCard } from "../src/services/vault/format.js";
 import { parseMasterFile } from "../src/services/vault/parser.js";
@@ -31,7 +36,7 @@ import { lemmaAction } from "../src/services/vocab/lemma.js";
 const apply = process.argv.includes("--apply");
 const MISSING_EXAMPLE_NOTE = "No short pedagogical example was found";
 
-type Draft = { front: string; fields: CardFields; exampleTranslation: string | null };
+type Draft = { front: string; fields: CardFields; exampleTranslation: string | null; declension?: unknown; conjugation?: unknown };
 
 const fieldsOf = (w: Word): CardFields => ({
   meaning: w.meaning, ipa: w.ipa, grammar: w.grammar, form: w.form, example: w.example, audioPath: w.audioPath,
@@ -47,7 +52,18 @@ function contentProtected(w: Word): boolean {
 async function lemmaOf(w: Word) {
   const entries = await prisma.kaikkiEntry.findMany({ where: { headwordLower: w.headword.toLowerCase() }, select: { headword: true, pos: true, meaning: true } });
   const forms = await prisma.kaikkiForm.findMany({ where: { form: w.headword }, select: { form: true, tags: true, entry: { select: { headword: true, pos: true } } } });
-  return lemmaAction(w.headword, w.meaning, entries, forms.map((f) => ({ form: f.form, tags: f.tags, lemma: f.entry.headword, lemmaPos: f.entry.pos })));
+  // a grammar label left in the dictionary ("strong/mixed ... feminine singular") is no meaning: the word is a form
+  const real = entries.map((e) => ({ ...e, meaning: hasRealMeaning(e) ? e.meaning : null }));
+  return lemmaAction(w.headword, w.meaning, real, forms.map((f) => ({ form: f.form, tags: f.tags, lemma: f.entry.headword, lemmaPos: f.entry.pos })));
+}
+
+/** The card a lone form becomes: the lemma's own meaning, grammar and tables, the form kept as a note. */
+async function asLemma(lemma: string, formNote: string) {
+  const entries = selectExactCaseEntries(await findEntriesByHeadword(lemma.toLowerCase()), lemma);
+  const { meaning } = combineMeaning(entries);
+  const entry = entries.find(hasRealMeaning) ?? null;
+  if (!meaning || !entry) return null;
+  return { meaning, entry, grammar: await nounGrammarNote(lemma, entry), formNote };
 }
 
 async function shortExample(w: Word): Promise<{ example: string; translation: string | null } | null> {
@@ -61,7 +77,7 @@ async function shortExample(w: Word): Promise<{ example: string; translation: st
 
 async function main() {
   const users = await prisma.user.findMany({ select: { id: true, vaultPath: true } });
-  const counts = { merged: 0, recased: 0, noLemmaCard: 0, meanings: 0, examplesSwapped: 0, examplesRemoved: 0, audio: 0 };
+  const counts = { merged: 0, renamed: 0, recased: 0, noLemmaCard: 0, meanings: 0, examplesSwapped: 0, examplesRemoved: 0, audio: 0 };
   const lines: string[] = [];
 
   for (const user of users) {
@@ -82,8 +98,23 @@ async function main() {
       } else if (action.kind === "merge") {
         const lemma = byKey.get(action.lemma.toLowerCase());
         if (!lemma || lemma.id === w.id) {
-          counts.noLemmaCard++;
-          lines.push(`no card  ${w.headword} is a form of ${action.lemma}: add "${action.lemma}" in the app to fold it in`);
+          const as = shouldProtectCard(w.curation as CardCuration) ? null : await asLemma(action.lemma, action.formNote);
+          if (!as) {
+            counts.noLemmaCard++;
+            lines.push(`no card  ${w.headword} is a form of ${action.lemma}: add "${action.lemma}" in the app to fold it in`);
+            continue;
+          }
+          const d = draftOf(w);
+          drafts.set(w.id, {
+            ...d,
+            front: as.entry.headword,
+            // audio null: the new front gets its own recording in step 4
+            fields: { ...d.fields, meaning: as.meaning, ipa: as.entry.ipa ?? null, grammar: as.grammar, form: as.formNote, audioPath: null },
+            declension: as.entry.declension, conjugation: as.entry.conjugation,
+          });
+          byKey.set(as.entry.headword.toLowerCase(), w); // a second form of the same lemma folds into this card
+          counts.renamed++;
+          lines.push(`lemma    ${w.headword} -> ${as.entry.headword}: "${w.meaning}" -> "${as.meaning}"`);
           continue;
         }
         const d = draftOf(lemma);
@@ -155,7 +186,7 @@ async function main() {
           const w = byKey.get(c.sortKey);
           const d = w && drafts.get(w.id);
           if (!w || !d) return c;
-          return { ...c, front: d.front, fields: d.fields, cardLine: formatCardLine({ front: d.front, ...d.fields }) };
+          return { ...c, front: d.front, sortKey: d.front.toLowerCase(), fields: d.fields, cardLine: formatCardLine({ front: d.front, ...d.fields }) };
         });
       await copyFile(master, `${master}.bak.${new Date().toISOString().replace(/[:.]/g, "-")}`);
       await atomicWrite(master, serializeMasterFile(parsed.headerLines, cards));
@@ -167,7 +198,9 @@ async function main() {
         return prisma.word.update({
           where: { id },
           data: {
-            headword: d.front, meaning: d.fields.meaning, form: d.fields.form, example: d.fields.example,
+            headword: d.front, sortKey: d.front.toLowerCase(), meaning: d.fields.meaning, ipa: d.fields.ipa, grammar: d.fields.grammar,
+            form: d.fields.form, example: d.fields.example,
+            ...(d.declension !== undefined ? { declension: d.declension ?? Prisma.JsonNull, conjugation: d.conjugation ?? Prisma.JsonNull } : {}),
             exampleTranslation: d.exampleTranslation, audioPath: d.fields.audioPath, rawBlock,
           },
         });
@@ -177,7 +210,8 @@ async function main() {
 
   for (const l of lines) console.log(l);
   console.log(
-    `\n${apply ? "Done" : "[dry run] Would change"}: ${counts.merged} forms merged into their lemma, ${counts.recased} recased, ` +
+    `\n${apply ? "Done" : "[dry run] Would change"}: ${counts.merged} forms merged into their lemma, ` +
+      `${counts.renamed} forms turned into their lemma's card, ${counts.recased} recased, ` +
       `${counts.meanings} meanings shortened, ${counts.examplesSwapped} examples swapped for short ones, ` +
       `${counts.examplesRemoved} long examples removed, ${counts.audio} cards switched to the app voice. ` +
       `${counts.noLemmaCard} forms have no lemma card yet (listed above).`,

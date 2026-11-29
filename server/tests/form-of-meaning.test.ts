@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formOfTargets, isFormOfMeaning } from "../src/services/enrichment/kaikki.js";
+import { formOfTargets, hasRealMeaning, isFormOfMeaning } from "../src/services/enrichment/kaikki.js";
 
 describe("isFormOfMeaning", () => {
   it("spots cross-reference meanings, with or without a leading word-class tag", () => {
@@ -33,5 +33,20 @@ describe("isFormOfMeaning", () => {
     expect(isFormOfMeaning("form")).toBe(false);
     expect(isFormOfMeaning("the plural form of a noun")).toBe(false);
     expect(isFormOfMeaning(null)).toBe(false);
+  });
+});
+
+describe("adjective-ending labels (real cards, 2026-11-29)", () => {
+  it("are no meaning", () => {
+    expect(isFormOfMeaning("strong/mixed nominative/accusative feminine singular")).toBe(true);
+    expect(isFormOfMeaning("(Adjective) strong/mixed nominative/accusative feminine singular")).toBe(true);
+    expect(isFormOfMeaning("strong nominative/accusative plural")).toBe(true);
+    expect(hasRealMeaning({ meaning: "weak nominative masculine singular" })).toBe(false);
+  });
+  it("leave real glosses alone", () => {
+    expect(hasRealMeaning({ meaning: "important" })).toBe(true);
+    expect(hasRealMeaning({ meaning: "strong" })).toBe(true);
+    expect(hasRealMeaning({ meaning: "neuter" })).toBe(true);
+    expect(hasRealMeaning({ meaning: "related, akin" })).toBe(true);
   });
 });
