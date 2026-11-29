@@ -69,6 +69,7 @@ describe("isSimpleExample", () => {
   it("rejects long or old-spelling quotations", () => {
     expect(isSimpleExample("Die Werkstätte sind in geringer Anzahl, und die Arbeiter nur einen Theil des Jahres beschäftigt.")).toBe(false);
     expect(isSimpleExample("Ich weiß, daß du kommst.")).toBe(false);
+    expect(isSimpleExample("Das war eine ganz prima Idee von dir, das machen wir morgen gleich.")).toBe(false);
   });
 });
 

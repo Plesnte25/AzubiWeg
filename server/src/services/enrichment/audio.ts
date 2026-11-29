@@ -191,6 +191,11 @@ export async function synthesizeTtsToPath(text: string, destPath: string): Promi
   return true;
 }
 
+/** True for the app's own TTS file ("audio/haus-tts.mp3"), false for a Commons recording ("audio/De-Haus.ogg.mp3"). */
+export function isTtsAudioPath(audioPath: string | null): boolean {
+  return !!audioPath && /-tts\.mp3$/.test(audioPath);
+}
+
 export async function synthesizeTts(word: string, audioDir: string): Promise<string | null> {
   const stem = sanitizeStem(word);
   const destPath = path.join(audioDir, `${stem}-tts.mp3`);

@@ -194,12 +194,39 @@ export function combineMeaning(entries: KaikkiEntry[]): { meaning: string | null
     joined = pieces[0]!;
     ambiguous = false;
   }
-  // Reflects what's actually published (post-truncation), not the raw
-  // candidate count -- a 2nd sense dropped for being long/noisy (the
-  // >40-char guard above) or the combined string being too long (this
-  // 140-char guard) leaves only one sense shown, which isn't genuine
-  // ambiguity for a reader to resolve.
-  return { meaning: joined, ambiguous };
+  const compact = compactMeaning(joined);
+  // Reflects what's actually published (post-truncation), not the raw candidate count -- a 2nd sense dropped for
+  // being long/noisy (the >40-char guard above, the 140-char guard, or compactMeaning) leaves only one sense shown,
+  // which isn't genuine ambiguity for a reader to resolve.
+  if (ambiguous && !compact.includes("; ")) ambiguous = false;
+  return { meaning: compact, ambiguous };
+}
+
+const MEANING_MAX_SYNONYMS = 3;
+const MEANING_MAX_CHARS = 60;
+
+/** One sense of a meaning, "(Adjective) great, excellent, first-rate, super" -> its POS tag and synonym list. */
+function compactSense(sense: string): string {
+  const tag = sense.match(/^\((?:Noun|Verb|Adjective|Adverb|Interjection|Proper noun)\)\s*/)?.[0] ?? "";
+  const body = sense.slice(tag.length);
+  // asides and qualifiers ("(colloquial)", "(collection of sheets of paper...)") go; the words themselves stay
+  const bare = body.replace(/\s*\([^()]*\)/g, "").replace(/\s+/g, " ").trim() || body.trim();
+  const synonyms = bare.split(/,\s*/).filter(Boolean);
+  let kept = synonyms.slice(0, MEANING_MAX_SYNONYMS);
+  while (kept.length > 1 && kept.join(", ").length > MEANING_MAX_CHARS) kept = kept.slice(0, -1);
+  return tag + kept.join(", ");
+}
+
+/**
+ * A meaning short enough to read on a flashcard (user, 2026-11-29: "Prima" had a paragraph): each sense keeps at most
+ * three synonyms within 60 characters and drops bracketed asides; a second sense ("; (Adverb) ...") stays only while
+ * the whole fits in 60 characters. Keeps the "(Pos) gloss; (Pos) gloss" shape the client's stripLeadingPosTag reads.
+ */
+export function compactMeaning(meaning: string): string {
+  const senses = meaning.split(/;\s*/).map(compactSense).filter((s) => s.replace(/^\([^)]*\)\s*/, ""));
+  if (senses.length === 0) return meaning;
+  const both = senses.slice(0, 2).join("; ");
+  return senses.length > 1 && both.length <= MEANING_MAX_CHARS ? both : senses[0]!;
 }
 
 /**

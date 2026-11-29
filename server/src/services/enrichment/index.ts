@@ -1,5 +1,5 @@
 import type { CardCuration, CardFields } from "../vault/format.js";
-import { downloadCommonsAudio, synthesizeTts } from "./audio.js";
+import { synthesizeTts } from "./audio.js";
 import {
   type Resolution,
   TransientLookupError,
@@ -199,13 +199,9 @@ export async function enrichResolved(
 
   const grammar = await nounGrammarNote(res.headword, entry);
 
-  let audioPath: string | null = null;
-  if (entry?.audioFilename) {
-    audioPath = await downloadCommonsAudio(entry.audioFilename, audioDir);
-  }
-  if (!audioPath) {
-    audioPath = await synthesizeTts(res.headword, audioDir);
-  }
+  // One voice for every word (Edge TTS, the same one the listening lessons use). Wikimedia Commons recordings used
+  // to come first, but they mix speakers, decades and recording quality (user, 2026-11-29).
+  const audioPath = await synthesizeTts(res.headword, audioDir);
 
   // pickBetterExample() decides whether the freshly-resolved entry's example
   // is actually an improvement over an already-existing one -- returns the
@@ -229,7 +225,7 @@ export async function enrichResolved(
   // current-spelling one (Wiktionary's are often long period quotations), or
   // it couldn't be translated, take a real Tatoeba sentence pair
   // (human-written German with a human English translation, see tatoeba.ts).
-  // The Wiktionary example stays when Tatoeba has nothing.
+  // A long Wiktionary example is dropped when Tatoeba has nothing (below).
   if (!isPedagogicalExample(example) || !isSimpleExample(example) || !exampleTranslation) {
     const tatoeba = await findTatoebaExample(
       res.headword,
@@ -237,6 +233,8 @@ export async function enrichResolved(
     );
     if (tatoeba) ({ de: example, en: exampleTranslation } = tatoeba);
   }
+  // still long (Wiktionary's quotations, with no short Tatoeba sentence to swap in): no example beats a paragraph
+  if (!isSimpleExample(example)) ({ example, exampleTranslation } = { example: null, exampleTranslation: null });
 
   // Review-flag signals are intrinsic to the resolution itself (ambiguous
   // senses, or the only meaning came from the machine-translation fallback)

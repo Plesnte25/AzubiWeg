@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planTicket, projectDates, queueOrder, type QueueTopic } from "../src/services/learning/ticket.js";
+import { carriesOver, planTicket, projectDates, queueOrder, type QueueTopic } from "../src/services/learning/ticket.js";
 
 const g = (id: string, sortOrder: number): QueueTopic => ({ id, category: "grammar", sortOrder });
 const v = (id: string, sortOrder: number): QueueTopic => ({ id, category: "vocab_theme", sortOrder });
@@ -57,5 +57,26 @@ describe("projectDates", () => {
 
   it("projects nothing without any pace", () => {
     expect(projectDates({ lines: [["s1"]], gate: ["x1"], perWeek: 0, today }).size).toBe(0);
+  });
+});
+
+describe("carriesOver", () => {
+  const base = { syllabusItemId: null, studySourceUnitId: null, timerSeconds: 0, timerRunningSince: null, journalEntry: null, fileCount: 0 };
+
+  it("drops an untouched planned topic or lesson back to the queue", () => {
+    expect(carriesOver({ ...base, syllabusItemId: "t1" })).toBe(false);
+    expect(carriesOver({ ...base, studySourceUnitId: "u1" })).toBe(false);
+    expect(carriesOver({ ...base, syllabusItemId: "t1", journalEntry: "   " })).toBe(false);
+  });
+
+  it("carries over a planned task you started", () => {
+    expect(carriesOver({ ...base, syllabusItemId: "t1", timerSeconds: 90 })).toBe(true);
+    expect(carriesOver({ ...base, syllabusItemId: "t1", timerRunningSince: new Date() })).toBe(true);
+    expect(carriesOver({ ...base, studySourceUnitId: "u1", journalEntry: "Folge 3 halb" })).toBe(true);
+    expect(carriesOver({ ...base, syllabusItemId: "t1", fileCount: 1 })).toBe(true);
+  });
+
+  it("always carries over a task you added yourself", () => {
+    expect(carriesOver(base)).toBe(true);
   });
 });

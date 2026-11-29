@@ -2,7 +2,9 @@
  * The self-paced daily ticket (plans/self-paced-queue.md). There's no calendar: the syllabus is a queue, and each
  * line (grammar, vocab themes, skills — see prerequisites.ts) has at most one open topic at a time. The ticket takes
  * open topics onto today until the minutes goal is met; past the goal, "Take another" takes the next one on demand.
- * Nothing here is ever overdue — an unfinished taken topic just stays on the ticket.
+ * Nothing here is ever overdue. An unfinished task from an earlier day carries over only when it holds your work
+ * (see carriesOver); an untouched planned topic or lesson goes back to the queue instead, so the ticket is replanned
+ * to the goal each day rather than piling up (user, 2026-11-29).
  */
 
 export type Line = "grammar" | "vocab_theme" | "skill";
@@ -116,4 +118,25 @@ export function planTicket(input: TicketInput): TicketPlan {
     }
   }
   return { autoTake, next: queue[autoTake.length]?.id ?? null };
+}
+
+export interface StaleTask {
+  syllabusItemId: string | null;
+  studySourceUnitId: string | null;
+  timerSeconds: number;
+  timerRunningSince: Date | null;
+  journalEntry: string | null;
+  fileCount: number;
+}
+
+/**
+ * Whether an unfinished task from an earlier day moves onto today. A task you added yourself, or one you started
+ * (time on the timer, a journal note, an uploaded file), carries over. An untouched topic or source-lesson task the
+ * ticket planned is dropped instead: its topic is back in the queue and its lesson is re-planned, so today's ticket
+ * fills to the goal fresh rather than stacking every missed day on top.
+ */
+export function carriesOver(t: StaleTask): boolean {
+  const planned = t.syllabusItemId !== null || t.studySourceUnitId !== null;
+  const started = t.timerSeconds > 0 || t.timerRunningSince !== null || !!t.journalEntry?.trim() || t.fileCount > 0;
+  return !planned || started;
 }

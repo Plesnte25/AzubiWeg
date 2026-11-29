@@ -4,6 +4,7 @@ import {
   SUPPORTED_POS,
   candidateTitles,
   combineMeaning,
+  compactMeaning,
   extractConjugation,
   extractDeclension,
   extractGender,
@@ -193,6 +194,30 @@ describe("extractConjugation", () => {
   });
 });
 
+describe("compactMeaning", () => {
+  it("keeps at most three synonyms and drops bracketed qualifiers", () => {
+    expect(compactMeaning("(Adjective) (colloquial) great, excellent, first-rate, top-notch, super")).toBe(
+      "(Adjective) great, excellent, first-rate",
+    );
+  });
+
+  it("keeps a second sense only while the whole stays short", () => {
+    expect(compactMeaning("(Noun) house; (Verb) to house")).toBe("(Noun) house; (Verb) to house");
+    expect(compactMeaning("(Adjective) great, excellent, first-rate; (Adverb) splendidly, very well, perfectly")).toBe(
+      "(Adjective) great, excellent, first-rate",
+    );
+  });
+
+  it("trims synonyms until a long sense fits", () => {
+    const long = "(Noun) the first or highest class at a Gymnasium, top form of a grammar school, sixth form";
+    expect(compactMeaning(long)).toBe("(Noun) the first or highest class at a Gymnasium");
+  });
+
+  it("keeps a meaning that is only an aside rather than blanking it", () => {
+    expect(compactMeaning("(Interjection) (used to greet)")).toBe("(Interjection) (used to greet)");
+  });
+});
+
 describe("combineMeaning", () => {
   it("joins up to 2 entries' meanings with a (Pos) label", () => {
     const result = combineMeaning([
@@ -209,7 +234,7 @@ describe("combineMeaning", () => {
       entry({ pos: "noun", meaning: "book (collection of sheets of paper bound together...)" }),
       entry({ pos: "noun", meaning: "omasum, the third compartment of the stomach of a ruminant" }),
     ]);
-    expect(result.meaning).toBe("(Noun) book (collection of sheets of paper bound together...)");
+    expect(result.meaning).toBe("(Noun) book"); // compactMeaning drops the bracketed aside
     // Only one sense actually got published -- the second was dropped for
     // being noise, so this isn't genuine ambiguity for a reader to resolve.
     expect(result.ambiguous).toBe(false);

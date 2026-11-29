@@ -6,7 +6,7 @@ import { z } from "zod";
 import { prisma } from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
 import { BATCH_DELAY_MS, createPonsBudget, delay, enrichResolved, resolveWordSafe } from "../services/enrichment/index.js";
-import { isPlausibleAudioSize } from "../services/enrichment/audio.js";
+import { isPlausibleAudioSize, isTtsAudioPath } from "../services/enrichment/audio.js";
 import { translateText } from "../services/enrichment/kaikki.js";
 import { classifyLevel, strength, withComputedFields } from "../services/vocab/classify.js";
 import { firstProtected, formatCardLine } from "../services/vault/format.js";
@@ -379,10 +379,12 @@ wordsRouter.get("/:id/audio", async (req, res) => {
   if (!word) return res.status(404).json({ error: "Word not found" });
 
   let recording: string | null = null;
-  if (word.audioPath) {
+  // only the app's own TTS file is played: an older card's Commons recording (other speaker, often old or noisy) is
+  // answered by the same TTS voice below, so every word sounds the same (backfill:tidy-words rewrites the card)
+  if (isTtsAudioPath(word.audioPath)) {
     const user = await prisma.user.findUniqueOrThrow({ where: { id: req.userId } });
     const baseDir = user.vaultPath ? path.join(vaultFiles(user.vaultPath).audioDir, "..") : path.join(appAudioDir(user.id), "..");
-    const resolved = path.resolve(baseDir, word.audioPath);
+    const resolved = path.resolve(baseDir, word.audioPath!);
     // audioPath comes from vault markdown — never let it escape the audio root
     // A truncated/empty file (an interrupted download or synthesis) "plays" as an error in the browser; treat it as
     // missing so the TTS fallback answers instead. 1 KB, not the TTS floor: a short Commons recording can be small.

@@ -17,7 +17,7 @@ import { appAudioDir } from "../services/vault/sync.js";
 import { isStudyDay, isValidCapacity, taskEstimateMinutes } from "../services/learning/daily-plan.js";
 import { planSelfPacedCleanup } from "../services/learning/self-paced.js";
 import { currentByLine, forecastDates, loadQueue, topicTaskData } from "../services/learning/queue.js";
-import { planTicket, queueOrder } from "../services/learning/ticket.js";
+import { carriesOver, planTicket, queueOrder } from "../services/learning/ticket.js";
 import { EXTRAS } from "../services/learning/extras.js";
 import { lessonSkill, lessonTitle, planSourceLessons, unitMinutes } from "../services/learning/source-lessons.js";
 import { fillMissingCourseTopics, teachesFor } from "../services/learning/source-topics.js";
@@ -315,10 +315,19 @@ roadmapRouter.get("/today", async (req, res) => {
   const { dayId, queue, next } = await prisma.$transaction(async (tx) => {
     await lockUser(tx, user.id);
     const day = await dayFor(tx, user.id, startedAt, today);
-    await tx.roadmapTask.updateMany({
+    // unfinished tasks from earlier days: carry over the ones holding your work, drop untouched planned ones back to
+    // the queue (carriesOver), so missed days don't pile up on today's ticket
+    const stale = await tx.roadmapTask.findMany({
       where: { day: { userId: user.id, date: { lt: today } }, completedAt: null, droppedAt: null },
-      data: { dayId: day.id },
+      select: {
+        id: true, syllabusItemId: true, studySourceUnitId: true, timerSeconds: true, timerRunningSince: true,
+        journalEntry: true, _count: { select: { files: true } },
+      },
     });
+    const keep = stale.filter((t) => carriesOver({ ...t, fileCount: t._count.files })).map((t) => t.id);
+    const drop = stale.filter((t) => !keep.includes(t.id)).map((t) => t.id);
+    if (keep.length) await tx.roadmapTask.updateMany({ where: { id: { in: keep } }, data: { dayId: day.id } });
+    if (drop.length) await tx.roadmapTask.updateMany({ where: { id: { in: drop } }, data: { droppedAt: new Date() } });
     const queue = await loadQueue(tx, user.id);
     let sortOrder = await nextSortOrder(tx, day.id);
 

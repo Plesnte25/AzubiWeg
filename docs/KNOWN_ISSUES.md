@@ -431,6 +431,27 @@ checks of each open and fixed entry above (all fixed entries still hold).
     notes). Old cards: after deploy, `npm run backfill:noun-notation -- --dry-run`, then without the flag. Only notes in
     the exact old generated shape are rewritten (hand-edited text never is); protected cards are only reformatted.
 
+63. ✅ **Fixed** — **Inflected forms as their own cards** (user, 2026-11-29: "Antworten" next to "Antwort"; every
+    word should be its dictionary form). New words already resolve to their lemma; older cards (mostly from the vault
+    before the app) didn't. `services/vocab/lemma.ts` decides per card: keep, recase (a verb written with a capital),
+    or merge into the lemma's card as a form note, like `mergeFormNote` does for a newly typed form. Applied by
+    `npm run backfill:tidy-words`; a form whose lemma has no card is only listed.
+
+64. ✅ **Fixed** — **Long meanings and examples** (user, 2026-11-29: *prima*). `compactMeaning` (kaikki.ts, run
+    inside `combineMeaning`): at most three synonyms within 60 characters, no bracketed asides, a second sense only
+    if the whole fits in 60. Examples: `isSimpleExample` is now at most 10 words and 70 characters, Tatoeba only
+    offers simple ones, and a long Wiktionary example with no short replacement is dropped rather than kept.
+
+65. ✅ **Fixed** — **Pronunciation in many voices** (user, 2026-11-29: old, noisy, male and female). Commons
+    recordings are no longer downloaded; every word gets the one Edge TTS voice (Katja) the listening lessons use,
+    and `GET /api/words/:id/audio` answers an old Commons `audioPath` with that voice too. `backfill:tidy-words`
+    rewrites the cards' audio embeds.
+
+66. ✅ **Fixed** — **Unfinished tasks piling up on the ticket** (user, 2026-11-29). Every unfinished task from an
+    earlier day was moved onto today, on top of the day's own plan. Now `carriesOver` (ticket.ts): your own tasks
+    and anything you started (timer, journal, file) carry over; an untouched planned topic or lesson is dropped back
+    to the queue and the ticket is replanned to the goal. Takes effect from the next day's rollover.
+
 **Deployed 2026-11-15** (VPS at `95ad020`, #48–53): checked against the live site afterwards — demo login 404,
 `trusted_devices` migration applied, no Clarity in the page, the live bundle matches the local build, and live sync
 confirmed by the user on laptop + phone.

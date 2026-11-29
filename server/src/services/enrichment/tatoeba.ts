@@ -61,13 +61,15 @@ const STOCK_NAMES = /\b(Tom|Maria|Mary|John)\b/;
 // Wiktionary's quotations. A learner should see today's. Lookarounds, not \b: \b is ASCII-only and never matches
 // next to ß.
 const OLD_SPELLING = /(?<!\p{L})(daß|muß|mußte|läßt|faßt|Schluß|Theil\p{L}*|theil\p{L}*|seyn|thun|Thür|Werth)(?!\p{L})/u;
-const SIMPLE_MAX_WORDS = 12;
+// a flashcard example is read at a glance: short in words and in characters (user, 2026-11-29: "too long")
+const SIMPLE_MAX_WORDS = 10;
+const SIMPLE_MAX_CHARS = 70;
 
-/** One short sentence (at most 12 words, no "a / b" alternatives) in current spelling: a flashcard example. */
+/** One short sentence (at most 10 words and 70 characters, no "a / b" alternatives) in current spelling: a flashcard example. */
 export function isSimpleExample(text: string | null): boolean {
   if (!text) return false;
   const words = tokenizeGerman(text).length;
-  return words >= 2 && words <= SIMPLE_MAX_WORDS && !OLD_SPELLING.test(text) && !text.includes("/");
+  return words >= 2 && words <= SIMPLE_MAX_WORDS && text.trim().length <= SIMPLE_MAX_CHARS && !OLD_SPELLING.test(text) && !text.includes("/");
 }
 
 /**
@@ -125,6 +127,7 @@ export async function findTatoebaExample(headword: string, forms: string[]): Pro
     const mid = candidates.filter((c) => usesNounForm(c.de, nounForms, { midSentence: true }));
     candidates = mid.length ? mid : candidates.filter((c) => usesNounForm(c.de, nounForms));
   }
+  candidates = candidates.filter((c) => isSimpleExample(c.de));
   if (candidates.length === 0) return null;
   const best = candidates.reduce((a, b) => (exampleScore(b) < exampleScore(a) ? b : a));
   return { de: best.de, en: best.en, deId: best.deId };
