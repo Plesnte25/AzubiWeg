@@ -214,12 +214,13 @@ function compactSense(sense: string): string {
   let body = sense.slice(tag.length);
   // asides and usage notes go: "(colloquial)", "(H₂O)", "[with dative ‘someone’]"; an article like "(a) bit" stays
   body = body.replace(/\s*\[[^\]]*\]/g, "").replace(/\s*\(([^()]*)\)/g, (m, inner: string) => (/^[a-z]{1,3}$/.test(inner) ? m : ""));
-  // "agent noun of lehren: one who teaches, teacher" -> the definition after the label
-  const colon = body.indexOf(": ");
-  if (colon > 0 && body.slice(colon + 2).trim()) body = body.slice(colon + 2);
+  // "agent noun of lehren: one who teaches, teacher" -> the definition after the "… of X:" label
+  const label = body.match(/^[^:]*\bof\b[^:]*:\s+(?=\S)/);
+  if (label) body = body.slice(label[0].length);
   const synonyms = body
     .split(/[;,]\s*/)
-    .map((x) => x.replace(/\s+/g, " ").trim().replace(/\.$/, ""))
+    // "specific uses include: dining table" -> "dining table"
+    .map((x) => x.slice(x.lastIndexOf(": ") + 1 || 0).replace(/\s+/g, " ").trim().replace(/\.$/, ""))
     .filter(Boolean);
   if (synonyms.length === 0) return sense.trim();
   let kept = synonyms.slice(0, MEANING_MAX_SYNONYMS);

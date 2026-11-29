@@ -206,6 +206,8 @@ describe("compactMeaning", () => {
     ["(Pronoun) reflexive pronoun of the third person, singular and plural: himself, herself, itself, themselves; also reciprocal: each other", "(Pronoun) himself, herself, itself"],
     ["(Adverb) (a) bit; (a) little", "(Adverb) (a) bit, (a) little"],
     ["(Noun) water (H₂O)", "(Noun) water"],
+    ["(Noun) table; specific uses include: dining table, dinner table", "(Noun) table, dining table, dinner table"],
+    ["(Noun) female equivalent of Pilot (“pilot”): female pilot", "(Noun) female pilot"],
     ["(Conjunction) rather, but.; (Interjection) so?, then what?, so you tell me!", "(Conjunction) rather, but"],
     ["(Adjective) great, excellent, first-rate; (Adverb) splendidly, very well, perfectly", "(Adjective) great, excellent, first-rate"],
   ])("%s", (meaning, short) => {
