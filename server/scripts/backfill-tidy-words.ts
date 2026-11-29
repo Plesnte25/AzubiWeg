@@ -46,8 +46,8 @@ function contentProtected(w: Word): boolean {
 
 async function lemmaOf(w: Word) {
   const entries = await prisma.kaikkiEntry.findMany({ where: { headwordLower: w.headword.toLowerCase() }, select: { headword: true, pos: true, meaning: true } });
-  const forms = await prisma.kaikkiForm.findMany({ where: { form: w.headword }, select: { form: true, tags: true, entry: { select: { headword: true } } } });
-  return lemmaAction(w.headword, w.meaning, entries, forms.map((f) => ({ form: f.form, tags: f.tags, lemma: f.entry.headword })));
+  const forms = await prisma.kaikkiForm.findMany({ where: { form: w.headword }, select: { form: true, tags: true, entry: { select: { headword: true, pos: true } } } });
+  return lemmaAction(w.headword, w.meaning, entries, forms.map((f) => ({ form: f.form, tags: f.tags, lemma: f.entry.headword, lemmaPos: f.entry.pos })));
 }
 
 async function shortExample(w: Word): Promise<{ example: string; translation: string | null } | null> {

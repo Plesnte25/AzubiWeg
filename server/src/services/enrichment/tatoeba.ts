@@ -69,7 +69,9 @@ const SIMPLE_MAX_CHARS = 70;
 export function isSimpleExample(text: string | null): boolean {
   if (!text) return false;
   const words = tokenizeGerman(text).length;
-  return words >= 2 && words <= SIMPLE_MAX_WORDS && text.trim().length <= SIMPLE_MAX_CHARS && !OLD_SPELLING.test(text) && !text.includes("/");
+  const t = text.trim();
+  // a sentence, not a fragment ("wirklich ausgezeichnet.", "aller Sorgen ledig"): it starts with a capital
+  return words >= 2 && words <= SIMPLE_MAX_WORDS && t.length <= SIMPLE_MAX_CHARS && /^[„"']?\p{Lu}/u.test(t) && !OLD_SPELLING.test(t) && !t.includes("/");
 }
 
 /**

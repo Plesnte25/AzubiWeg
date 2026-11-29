@@ -195,22 +195,21 @@ describe("extractConjugation", () => {
 });
 
 describe("compactMeaning", () => {
-  it("keeps at most three synonyms and drops bracketed qualifiers", () => {
-    expect(compactMeaning("(Adjective) (colloquial) great, excellent, first-rate, top-notch, super")).toBe(
-      "(Adjective) great, excellent, first-rate",
-    );
-  });
-
-  it("keeps a second sense only while the whole stays short", () => {
-    expect(compactMeaning("(Noun) house; (Verb) to house")).toBe("(Noun) house; (Verb) to house");
-    expect(compactMeaning("(Adjective) great, excellent, first-rate; (Adverb) splendidly, very well, perfectly")).toBe(
-      "(Adjective) great, excellent, first-rate",
-    );
-  });
-
-  it("trims synonyms until a long sense fits", () => {
-    const long = "(Noun) the first or highest class at a Gymnasium, top form of a grammar school, sixth form";
-    expect(compactMeaning(long)).toBe("(Noun) the first or highest class at a Gymnasium");
+  // real meanings from the 2026-11-29 production dry run
+  it.each([
+    ["(Adjective) (colloquial) great, excellent, first-rate, top-notch, super", "(Adjective) great, excellent, first-rate"],
+    ["(Noun) bench; pew; (Noun) bank", "(Noun) bench, pew; (Noun) bank"],
+    ["(Pronoun) someone, somebody", "(Pronoun) someone, somebody"],
+    ["(Verb) to be; (Determiner) his", "(Verb) to be; (Determiner) his"],
+    ["(Verb) for there to be a lack [with dative ‘to someone/something’ and an (+ dative) ‘of something’] (idiomatically translated by English lack with the dative object as the subject)", "(Verb) for there to be a lack"],
+    ["(Noun) agent noun of lehren: one who teaches, teacher, instructor, especially a school teacher", "(Noun) one who teaches, teacher, instructor"],
+    ["(Pronoun) reflexive pronoun of the third person, singular and plural: himself, herself, itself, themselves; also reciprocal: each other", "(Pronoun) himself, herself, itself"],
+    ["(Adverb) (a) bit; (a) little", "(Adverb) (a) bit, (a) little"],
+    ["(Noun) water (H₂O)", "(Noun) water"],
+    ["(Conjunction) rather, but.; (Interjection) so?, then what?, so you tell me!", "(Conjunction) rather, but"],
+    ["(Adjective) great, excellent, first-rate; (Adverb) splendidly, very well, perfectly", "(Adjective) great, excellent, first-rate"],
+  ])("%s", (meaning, short) => {
+    expect(compactMeaning(meaning)).toBe(short);
   });
 
   it("keeps a meaning that is only an aside rather than blanking it", () => {

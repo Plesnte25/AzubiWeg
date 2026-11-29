@@ -205,13 +205,23 @@ export function combineMeaning(entries: KaikkiEntry[]): { meaning: string | null
 const MEANING_MAX_SYNONYMS = 3;
 const MEANING_MAX_CHARS = 60;
 
-/** One sense of a meaning, "(Adjective) great, excellent, first-rate, super" -> its POS tag and synonym list. */
+// a sense's word-class tag: "(Noun) ", "(Proper noun) ", "(Determiner) " ...
+const SENSE_TAG = /^\([A-Z][a-z]+(?: [a-z]+)?\)\s*/;
+
+/** One sense of a meaning, "(Adjective) great, excellent, first-rate, super" -> its tag and first synonyms. */
 function compactSense(sense: string): string {
-  const tag = sense.match(/^\((?:Noun|Verb|Adjective|Adverb|Interjection|Proper noun)\)\s*/)?.[0] ?? "";
-  const body = sense.slice(tag.length);
-  // asides and qualifiers ("(colloquial)", "(collection of sheets of paper...)") go; the words themselves stay
-  const bare = body.replace(/\s*\([^()]*\)/g, "").replace(/\s+/g, " ").trim() || body.trim();
-  const synonyms = bare.split(/,\s*/).filter(Boolean);
+  const tag = sense.match(SENSE_TAG)?.[0] ?? "";
+  let body = sense.slice(tag.length);
+  // asides and usage notes go: "(colloquial)", "(H₂O)", "[with dative ‘someone’]"; an article like "(a) bit" stays
+  body = body.replace(/\s*\[[^\]]*\]/g, "").replace(/\s*\(([^()]*)\)/g, (m, inner: string) => (/^[a-z]{1,3}$/.test(inner) ? m : ""));
+  // "agent noun of lehren: one who teaches, teacher" -> the definition after the label
+  const colon = body.indexOf(": ");
+  if (colon > 0 && body.slice(colon + 2).trim()) body = body.slice(colon + 2);
+  const synonyms = body
+    .split(/[;,]\s*/)
+    .map((x) => x.replace(/\s+/g, " ").trim().replace(/\.$/, ""))
+    .filter(Boolean);
+  if (synonyms.length === 0) return sense.trim();
   let kept = synonyms.slice(0, MEANING_MAX_SYNONYMS);
   while (kept.length > 1 && kept.join(", ").length > MEANING_MAX_CHARS) kept = kept.slice(0, -1);
   return tag + kept.join(", ");
@@ -219,11 +229,13 @@ function compactSense(sense: string): string {
 
 /**
  * A meaning short enough to read on a flashcard (user, 2026-11-29: "Prima" had a paragraph): each sense keeps at most
- * three synonyms within 60 characters and drops bracketed asides; a second sense ("; (Adverb) ...") stays only while
- * the whole fits in 60 characters. Keeps the "(Pos) gloss; (Pos) gloss" shape the client's stripLeadingPosTag reads.
+ * three synonyms within 60 characters, without asides or usage notes; a second word-class sense ("; (Adverb) ...")
+ * stays only while the whole fits in 60 characters. Keeps the "(Pos) gloss; (Pos) gloss" shape the client's
+ * stripLeadingPosTag reads.
  */
 export function compactMeaning(meaning: string): string {
-  const senses = meaning.split(/;\s*/).map(compactSense).filter((s) => s.replace(/^\([^)]*\)\s*/, ""));
+  // senses are split at a tag ("; (Verb) "), not at every semicolon: "(Noun) bench; pew" is one sense
+  const senses = meaning.split(/;\s*(?=\([A-Z][a-z]+(?: [a-z]+)?\)\s)/).map(compactSense).filter(Boolean);
   if (senses.length === 0) return meaning;
   const both = senses.slice(0, 2).join("; ");
   return senses.length > 1 && both.length <= MEANING_MAX_CHARS ? both : senses[0]!;

@@ -22,7 +22,12 @@ export interface DictForm {
   form: string;
   tags: string | null;
   lemma: string;
+  /** the lemma entry's word class ("noun", "verb", ...) */
+  lemmaPos: string;
 }
+
+// tags that make a form an inflection of its lemma; "masculine" (Lehrer of Lehrerin) is a counterpart word, not one
+const INFLECTION_TAG = /\b(plural|singular|nominative|accusative|dative|genitive|first-person|second-person|third-person|present|past|preterite|participle|subjunctive|imperative|comparative|superlative|infinitive)\b/;
 
 const POS_TAG: Record<string, string> = { Noun: "noun", Verb: "verb", Adjective: "adj", Adverb: "adv", Interjection: "interjection" };
 
@@ -45,7 +50,12 @@ export function lemmaAction(front: string, meaning: string | null, entries: Dict
   const recased = entries.find((e) => e.headword !== front && e.meaning && e.headword.toLowerCase() === front.toLowerCase() && pos === e.pos);
   if (recased) return { kind: "recase", front: recased.headword };
 
-  const form = forms.find((f) => f.form === front && f.lemma !== front);
+  // a phrase ("die Schweiz") is never an inflected form, and a form must be the card's own word class: "danke" with
+  // an interjection meaning is "thanks", not a form of the verb danken. Untagged meanings must name the lemma.
+  if (/\s/.test(front.trim())) return { kind: "keep" };
+  const form = forms.find(
+    (f) => f.form === front && f.lemma !== front && INFLECTION_TAG.test(f.tags ?? "") && (pos === null ? !!meaning?.includes(f.lemma) : pos === f.lemmaPos),
+  );
   if (form) {
     const desc = form.tags ? `${form.tags} of ${form.lemma}` : `form of ${form.lemma}`;
     return { kind: "merge", lemma: form.lemma, formNote: `${front} = ${desc}` };
