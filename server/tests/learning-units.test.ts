@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  counterToUnits,
   buildManualUnits,
   parseContents,
   buildPlaylistUnits,
@@ -89,5 +90,19 @@ describe("parseContents", () => {
 
   it("caps very long pastes", () => {
     expect(parseContents(Array.from({ length: 400 }, (_, i) => `Kapitel ${i + 1}`).join("\n"))).toHaveLength(300);
+  });
+});
+
+describe("counterToUnits", () => {
+  it("lists every unit of the total, ticking the ones already counted", () => {
+    const units = counterToUnits(40, 14, "episodes");
+    expect(units).toHaveLength(40);
+    expect(units.filter((u) => u.done)).toHaveLength(14);
+    expect(units[13]).toMatchObject({ position: 13, title: "Episode 14", done: true });
+    expect(units[14]!.done).toBe(false);
+  });
+  it("lists just the done ones when there's no total, and nothing for an empty counter", () => {
+    expect(counterToUnits(null, 3, "lessons").map((u) => u.title)).toEqual(["Lesson 1", "Lesson 2", "Lesson 3"]);
+    expect(counterToUnits(null, 0, "lessons")).toEqual([]);
   });
 });

@@ -452,6 +452,28 @@ checks of each open and fixed entry above (all fixed entries still hold).
     and anything you started (timer, journal, file) carry over; an untouched planned topic or lesson is dropped back
     to the queue and the ticket is replanned to the goal. Takes effect from the next day's rollover.
 
+67. ✅ **Done** — **Sources finish syllabus topics** (user, 2026-12-01: "sources are only listed … I'd like the system
+    to pick up what I studied in each chapter/video, run it through the CEFR syllabus and tick the tasks as I move on
+    with the source"). Each lesson in the Library now has **Rename**, a **What I studied** note and **+ Add chapter /
+    video** at the end of the list. **Match to syllabus** sends the lesson's title, description and note to Claude
+    (`claude-haiku-5-5`, structured JSON output, cached candidate list of the source's level ±1;
+    `services/learning/syllabus-ai-match.ts`), which only *suggests* topics; the user confirms or rejects them, or picks
+    one by hand (**+ Add topic**, works without Claude). Links are `SourceUnitTopic` rows. A confirmed topic applies
+    when the lesson is done (`services/learning/unit-topics.ts`): no exercise → completed (its tasks tick); with an
+    exercise → `learning` and a topic task on today's ticket, so passing the exercise is the last step (the 409 rule is
+    unchanged). Unticking the lesson or removing the topic undoes only what the link did. Dropped studied topics come
+    back first in `queueOrder`. Off without `ANTHROPIC_API_KEY` (button hidden, route 503); 20 matches/hour, 100/day
+    per user, in memory.
+
+68. ✅ **Done** — **Source window messy, small text, no way to rename a source** (user, 2026-12-01: "clear title with
+    short introduction and what it contains (CEFR wise)"). The source modal is now three tabs: **Overview** (cover,
+    author, level, progress bar; **About**, the source's `notes` used as a short introduction; **What it covers**, every
+    topic its lessons cover grouped by CEFR level with how many are done; **Next up**), **Lessons/Chapters/Episodes**
+    (the list, 15–16px text, edit links only on an opened row) and **Settings** (daily lesson, station, chapters,
+    cover). **Edit details** sets title, author/channel, level and introduction. A counter-only source ("14/40
+    episodes") can **List the episodes** (`PATCH /sources/:id {listUnits:true}`, `counterToUnits`): one unit per
+    episode, the done ones still ticked, so each can hold what you studied.
+
 **Deployed 2026-11-15** (VPS at `95ad020`, #48–53): checked against the live site afterwards — demo login 404,
 `trusted_devices` migration applied, no Clarity in the page, the live bundle matches the local build, and live sync
 confirmed by the user on laptop + phone.

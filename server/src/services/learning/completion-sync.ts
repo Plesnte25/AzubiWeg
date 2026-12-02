@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { syncUnitLinks } from "./unit-topics.js";
 
 type Tx = Prisma.TransactionClient;
 
@@ -43,7 +44,8 @@ export async function setSyllabusItemCompletion(tx: Tx, userId: string, itemId: 
 
 /**
  * Sets a source lesson's completion and recomputes the source's counters. A lesson turning done counts as streak
- * activity (a StudySourceLog row), as when it's ticked in the Library.
+ * activity (a StudySourceLog row), as when it's ticked in the Library, and applies its confirmed syllabus topics
+ * (unit-topics.ts); turning it back undoes them.
  */
 export async function setUnitCompletion(tx: Tx, unitId: string, completedAt: Date | null) {
   const unit = await tx.studySourceUnit.findUnique({ where: { id: unitId } });
@@ -57,6 +59,8 @@ export async function setUnitCompletion(tx: Tx, unitId: string, completedAt: Dat
   ]);
   await tx.studySource.update({ where: { id: unit.sourceId }, data: { totalUnits: total, completedUnits: done } });
   if (turningDone) await tx.studySourceLog.create({ data: { sourceId: unit.sourceId, delta: 1 } });
+  // the syllabus topics the user confirmed this lesson covers complete (or come up to practise) with it
+  await syncUnitLinks(tx, unit.id);
   return unit;
 }
 

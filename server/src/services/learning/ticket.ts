@@ -16,22 +16,26 @@ export interface QueueTopic {
   id: string;
   category: Line;
   sortOrder: number;
+  /** A done source lesson covered it (a confirmed SourceUnitTopic): it comes up before the lines' next topics. */
+  studied?: boolean;
 }
 
 /** Minutes a syllabus topic is budgeted at on the ticket (same flat estimate as pace.ts's MINUTES_PER_ITEM). */
 export const TOPIC_MINUTES = 10;
 
 /**
- * Open topics in the order they should be taken: the first open topic of each line (grammar → vocab → skills),
- * then any further open ones (only the gate line can add more, and only once the rest of the level is done).
+ * Open topics in the order they should be taken: topics you've already studied in a source come first (their
+ * exercise is what's left), then the first open topic of each line (grammar → vocab → skills), then any further open
+ * ones (only the gate line can add more, and only once the rest of the level is done).
  * `open` = in the active level, not blocked, not passed/mastered/skipped, and not already taken (an unfinished task
  * exists for it).
  */
 export function queueOrder(open: QueueTopic[]): QueueTopic[] {
   const sorted = [...open].sort((a, b) => a.sortOrder - b.sortOrder);
-  const firsts: QueueTopic[] = [];
+  const studied = sorted.filter((t) => t.studied);
+  const firsts: QueueTopic[] = [...studied];
   for (const line of LINE_ORDER) {
-    const first = sorted.find((t) => t.category === line);
+    const first = sorted.find((t) => t.category === line && !t.studied);
     if (first) firsts.push(first);
   }
   const firstIds = new Set(firsts.map((t) => t.id));

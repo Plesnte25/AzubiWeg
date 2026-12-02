@@ -3,38 +3,66 @@ import { prisma } from "../../db.js";
 import { extractCourseId, fetchCourse } from "./nicosweg.js";
 import { defaultUnitMinutes, scheduleLessons, unitMinutes } from "./source-lessons.js";
 import { type LessonTeaches, type MatchableTopic, lessonTeaches } from "./topic-match.js";
+import { teachesTopicIds } from "./unit-topics.js";
 
 /** The user's syllabus topics, in the shape topic-match.ts needs, with what the client shows for a match. */
-export async function loadTopics(userId: string): Promise<(MatchableTopic & { masteryState: string })[]> {
+export async function loadTopics(userId: string): Promise<LoadedTopic[]> {
   return prisma.syllabusItem.findMany({
     where: { userId },
-    select: { id: true, level: true, title: true, theme: true, description: true, category: true, masteryState: true },
+    select: { id: true, level: true, title: true, theme: true, description: true, category: true, masteryState: true, exerciseType: true },
     orderBy: { sortOrder: "asc" },
   });
 }
 
-export interface TeachesView extends Omit<LessonTeaches, "topicIds"> {
-  topics: { id: string; title: string; level: string; theme: string | null; masteryState: string }[];
+type LoadedTopic = MatchableTopic & { masteryState: string; exerciseType: string | null };
+
+/** A lesson's links to syllabus topics (SourceUnitTopic), as much of them as the views need. */
+export type UnitLink = { id: string; syllabusItemId: string; status: string; origin: string; confidence: number | null; reason: string | null };
+
+type TeachesUnit = { grammarPoints: string[]; culturePoints: string[]; vocabCount: number | null; topicLinks?: UnitLink[] };
+
+export interface TeachesTopicView {
+  id: string;
+  title: string;
+  level: string;
+  theme: string | null;
+  masteryState: string;
+  /** Has an exercise: confirming it puts it on the ticket rather than completing it (unit-topics.ts). */
+  exercise: boolean;
 }
 
-export function teachesView(
-  unit: { grammarPoints: string[]; culturePoints: string[]; vocabCount: number | null },
-  topics: (MatchableTopic & { masteryState: string })[],
-  level: string | null,
-): TeachesView {
+export interface TeachesView extends Omit<LessonTeaches, "topicIds"> {
+  topics: TeachesTopicView[];
+  /** Claude's suggestions awaiting the user's review (syllabus-ai-match.ts), most certain first. */
+  suggestions: (TeachesTopicView & { confidence: number | null; reason: string | null })[];
+}
+
+const topicView = (t: LoadedTopic): TeachesTopicView => ({
+  id: t.id,
+  title: t.title,
+  level: t.level,
+  theme: t.theme,
+  masteryState: t.masteryState,
+  exercise: !!t.exerciseType,
+});
+
+export function teachesView(unit: TeachesUnit, topics: LoadedTopic[], level: string | null): TeachesView {
   const { topicIds, ...rest } = lessonTeaches(unit, topics, level);
+  const links = unit.topicLinks ?? [];
   const byId = new Map(topics.map((t) => [t.id, t]));
+  const shown = teachesTopicIds(topicIds, links);
+  const shownSet = new Set(shown);
   return {
     ...rest,
-    topics: topicIds.map((id) => byId.get(id)!).map((t) => ({ id: t.id, title: t.title, level: t.level, theme: t.theme, masteryState: t.masteryState })),
+    topics: shown.flatMap((id) => (byId.has(id) ? [topicView(byId.get(id)!)] : [])),
+    suggestions: links
+      .filter((l) => l.status === "suggested" && byId.has(l.syllabusItemId) && !shownSet.has(l.syllabusItemId))
+      .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
+      .map((l) => ({ ...topicView(byId.get(l.syllabusItemId)!), confidence: l.confidence, reason: l.reason })),
   };
 }
 
-export async function teachesFor(
-  userId: string,
-  unit: { grammarPoints: string[]; culturePoints: string[]; vocabCount: number | null },
-  level: string | null,
-): Promise<TeachesView> {
+export async function teachesFor(userId: string, unit: TeachesUnit, level: string | null): Promise<TeachesView> {
   return teachesView(unit, await loadTopics(userId), level);
 }
 
@@ -88,7 +116,7 @@ type SourceRow = {
   minutesPerUnit: number | null;
   dailyLesson: boolean;
   level: string | null;
-  units: { id: string; position: number; completedAt: Date | null; grammarPoints: string[]; culturePoints: string[]; vocabCount: number | null }[];
+  units: { id: string; position: number; completedAt: Date | null; grammarPoints: string[]; culturePoints: string[]; vocabCount: number | null; topicLinks?: UnitLink[] }[];
 };
 
 export interface SourcePlanView {
@@ -101,7 +129,7 @@ export interface SourcePlanView {
   dates: Record<string, string>;
   finishDate: string | null;
   /** Syllabus topics the finished lessons covered, with how many lessons touched each. */
-  covered: { id: string; title: string; level: string; theme: string | null; masteryState: string; lessons: number }[];
+  covered: (TeachesTopicView & { lessons: number })[];
 }
 
 /**
@@ -142,10 +170,7 @@ export async function sourceViews<S extends SourceRow & { completedUnits: number
       nextUnitId: remaining[0]?.id ?? null,
       dates,
       finishDate: remaining.length && s.dailyLesson ? dates[remaining[remaining.length - 1]!.id]! : null,
-      covered: [...coveredCount].map(([id, lessons]) => {
-        const t = byId.get(id)!;
-        return { id, title: t.title, level: t.level, theme: t.theme, masteryState: t.masteryState, lessons };
-      }),
+      covered: [...coveredCount].map(([id, lessons]) => ({ ...topicView(byId.get(id)!), lessons })),
     };
     return { ...s, units: views, plan, percent: percent(s.completedUnits, s.totalUnits) };
   });

@@ -57,14 +57,16 @@ export interface QueueState {
 }
 
 export async function loadQueue(db: Db, userId: string): Promise<QueueState> {
-  const [items, examGate, openTasks] = await Promise.all([
+  const [items, examGate, openTasks, studiedLinks] = await Promise.all([
     db.syllabusItem.findMany({ where: { userId }, select: QUEUE_SELECT }),
     examGateForUser(userId),
     db.roadmapTask.findMany({
       where: { day: { userId }, completedAt: null, droppedAt: null, syllabusItemId: { not: null } },
       select: { syllabusItemId: true },
     }),
+    db.sourceUnitTopic.findMany({ where: { appliedAt: { not: null }, syllabusItem: { userId } }, select: { syllabusItemId: true } }),
   ]);
+  const studied = new Set(studiedLinks.map((l) => l.syllabusItemId));
   const masteries = LEVELS.map((level) => levelMastery(items, level));
   const states = levelStatesWithExamGate(masteries.map((m) => ({ total: m.countedItems, percent: m.percent })), examGate);
   const activeIdx = states.indexOf("active");
@@ -73,7 +75,7 @@ export async function loadQueue(db: Db, userId: string): Promise<QueueState> {
   const taken = new Set(openTasks.map((t) => t.syllabusItemId!));
   const open = items
     .filter((i) => i.level === activeLevel && !blocked.has(i.id) && !isDone(i) && !taken.has(i.id))
-    .map((i) => ({ id: i.id, category: i.category as Line, sortOrder: i.sortOrder }));
+    .map((i) => ({ id: i.id, category: i.category as Line, sortOrder: i.sortOrder, studied: studied.has(i.id) }));
   return { items, activeLevel, blocked, taken, open, byId: new Map(items.map((i) => [i.id, i])) };
 }
 

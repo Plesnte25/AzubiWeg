@@ -26,6 +26,15 @@ export function buildManualUnits(total: number, label: UnitLabel = "lessons"): N
 }
 
 export const MAX_CONTENTS_UNITS = 300;
+
+/**
+ * A progress counter ("14/40 episodes") turned into a list you can write in: one placeholder per unit — the total, or
+ * as many as are done when there's no total — with the first `done` ticked, so progress reads the same afterwards.
+ */
+export function counterToUnits(total: number | null, done: number, label: UnitLabel): (NewUnit & { done: boolean })[] {
+  const count = Math.min(Math.max(total ?? 0, done), MAX_CONTENTS_UNITS);
+  return buildManualUnits(count, label).map((u, i) => ({ ...u, done: i < done }));
+}
 const CONTENTS_HEADER = /^(?:inhalt(?:sverzeichnis)?|contents|table of contents|inhaltsübersicht)\s*:?$/i;
 
 /**

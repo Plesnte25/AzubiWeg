@@ -166,6 +166,9 @@ sudo -u azubiweg bash -c 'cd /opt/azubiweg/repo/server && set -a && source /opt/
   Google Cloud Console → new project → enable "YouTube Data API v3" → Credentials → API key (restrict it to that
   API). Free quota: 10,000 units a day; one request covers 50 videos.
 - `GOOGLE_BOOKS_API_KEY` — Books API: exact lookups for pasted Google Books links and the fallback after Open Library. Without it Google is skipped entirely (the anonymous quota is 0 a day).
+- `ANTHROPIC_API_KEY` — Claude API (console.anthropic.com → API keys), for the Library's **Match to syllabus**
+  (`services/learning/syllabus-ai-match.ts`, `claude-haiku-5-5`, well under $0.001 a match). Without it the button
+  is hidden and topics are added by hand.
 
 ## 6. rclone: bridge the Obsidian vault over OneDrive
 

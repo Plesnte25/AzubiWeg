@@ -234,6 +234,10 @@ for `Phase ` before assuming a screen is unfinished or a stopgap is permanent.
   `taskEstimateMinutes(task)`, never by type. Completion is mirrored both ways (`setUnitCompletion`, and the unit
   PATCH updates linked tasks). What a lesson teaches is matched at read time (`topic-match.ts`, conservative:
   tune it against real DW tags, never loosen to "match more").
+- **Lesson → topic links** (`SourceUnitTopic`, `services/learning/unit-topics.ts`): what the user confirmed a lesson
+  covers (Claude suggestions via `syllabus-ai-match.ts`, or picked by hand). They apply only while the lesson is done,
+  through `syncUnitLinks` — call it wherever a unit's `completedAt` changes. Undo reverses only what the link recorded
+  (`completedByLink`, `learningByLink`, `takenTaskId`); never complete a topic with an exercise from a link.
 - **Reviews are not ticket tasks.** Due flashcards and topic re-checks (`GET /today`'s `review`, `queues.topicReviews`)
   are optional: never rows on the ticket, never in `plannedMinutes`/the goal. They live on Plan's ticket-tile Review
   tab and Today's Review tile.

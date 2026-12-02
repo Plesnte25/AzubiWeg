@@ -6,7 +6,9 @@ import { prisma } from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
 import { localDateKey } from "../services/learning/activity.js";
 import { setSyllabusItemCompletion } from "../services/learning/completion-sync.js";
-import { fillMissingCourseTopics, sourceViews } from "../services/learning/source-topics.js";
+import { fillMissingCourseTopics, loadTopics, sourceViews } from "../services/learning/source-topics.js";
+import { AiMatchError, aiMatchAvailable, candidatesFor, runAiMatch, takeMatchQuota } from "../services/learning/syllabus-ai-match.js";
+import { changeUnitTopics, syncUnitLinks } from "../services/learning/unit-topics.js";
 import { buildSession } from "../services/learning/engine.js";
 import { MINUTES_PER_ITEM, computeGoalFeasibility, computeRoutePace } from "../services/learning/pace.js";
 import { levelProgress, levelStates, levelStatesWithExamGate, sourcePercent } from "../services/learning/progress.js";
@@ -28,7 +30,7 @@ import { ensureSyllabusSeeded } from "../services/learning/syllabus-seed.js";
 import { failedReview, isReviewDue, nextMastery } from "../services/learning/mastery.js";
 import { summarizeMistakes } from "../services/learning/mistakes.js";
 import { listeningAudioFor } from "../services/learning/listening-audio.js";
-import { buildManualUnits, type NewUnit, parseContents, resizeManualUnits, unitProgress } from "../services/learning/units.js";
+import { buildManualUnits, counterToUnits, type NewUnit, parseContents, resizeManualUnits, unitProgress } from "../services/learning/units.js";
 import { fetchSourceDetails, fetchSourceDetailsCached } from "../services/learning/sourceFetch.js";
 import { fillPlaylistDescriptions } from "../services/learning/youtubeDescriptions.js";
 import { fetchCoverUrl } from "../services/learning/cover.js";
@@ -462,7 +464,7 @@ async function deleteUploadedFile(userId: string, fileId: string): Promise<void>
 
 const SOURCE_INCLUDE = {
   files: true,
-  units: { orderBy: { position: "asc" as const } },
+  units: { orderBy: { position: "asc" as const }, include: { topicLinks: true } },
 };
 
 learningRouter.get("/sources", async (req, res) => {
@@ -472,7 +474,8 @@ learningRouter.get("/sources", async (req, res) => {
     orderBy: { createdAt: "asc" },
   });
   void fillMissingCourseTopics(req.userId).catch(() => {});
-  res.json({ sources: await sourceViews(req.userId, sources, todayLocal(), sourcePercent) });
+  // aiMatch: whether "Match to syllabus" (Claude) is set up on this server — the Library hides it otherwise
+  res.json({ sources: await sourceViews(req.userId, sources, todayLocal(), sourcePercent), aiMatch: aiMatchAvailable() });
 });
 
 const STATION_KEY = z.string().refine(isStationKey, "Invalid station key (expected level:theme)");
@@ -601,6 +604,8 @@ const patchSourceSchema = z.object({
   isbn: z.string().trim().max(20).nullish(),
   // Source modal "Chapters": a pasted table of contents replaces the unit titles (see the handler)
   contents: z.string().max(20_000).optional(),
+  // Source modal "List the episodes": a counter-only source gets one unit per episode (counterToUnits), ticks kept
+  listUnits: z.literal(true).optional(),
   // Today's ticket takes this source's next lesson every study day (source-lessons.ts)
   dailyLesson: z.boolean().optional(),
   // minutes a lesson is budgeted at; null = the type's default
@@ -617,8 +622,25 @@ learningRouter.patch("/sources/:id", async (req, res) => {
   });
   if (!existing) return res.status(404).json({ error: "Study source not found" });
 
-  const { refetchCover, refetchDetails, isbn, contents, ...data } = parsed.data;
+  const { refetchCover, refetchDetails, isbn, contents, listUnits, ...data } = parsed.data;
   const hasUnits = existing.units.length > 0;
+  if (listUnits) {
+    if (hasUnits) return res.status(400).json({ error: "This source already has a list" });
+    const units = counterToUnits(existing.totalUnits, existing.completedUnits, existing.unitLabel);
+    if (units.length === 0) return res.status(400).json({ error: "Add the first one with its title instead" });
+    const now = new Date();
+    const source = await prisma.$transaction(async (tx) => {
+      await tx.studySourceUnit.createMany({
+        data: units.map(({ done, ...u }) => ({ ...u, sourceId: existing.id, completedAt: done ? now : null })),
+      });
+      return tx.studySource.update({
+        where: { id: existing.id },
+        data: { totalUnits: units.length, completedUnits: units.filter((u) => u.done).length },
+        include: SOURCE_INCLUDE,
+      });
+    });
+    return res.json({ source: await sourceView(req.userId, source) });
+  }
   if (contents !== undefined) {
     // Units from a pasted table of contents. Renaming keeps each unit's tick and ticket history by position; a source
     // tracked in pages starts over, since page 3 being done says nothing about chapter 3.
@@ -759,12 +781,14 @@ learningRouter.patch("/sources/:id", async (req, res) => {
 const unitPatchSchema = z
   .object({
     done: z.boolean().optional(),
-    // per-lesson notes, edited inline in the lesson list
+    // the chapter / video's own name, renamed in the lesson list
+    title: z.string().trim().min(1).max(200).optional(),
+    // "What I studied": the user's note on the lesson, which "Match to syllabus" reads
     notes: z.string().max(5000).nullish(),
     // what the lesson covers (fetched for Nicos Weg, else written by the user)
     description: z.string().trim().max(2000).nullish(),
   })
-  .refine((d) => d.done !== undefined || d.notes !== undefined || d.description !== undefined, {
+  .refine((d) => d.done !== undefined || d.title !== undefined || d.notes !== undefined || d.description !== undefined, {
     message: "Nothing to update",
   });
 
@@ -785,7 +809,8 @@ learningRouter.patch("/sources/:id/units/:unitId", async (req, res) => {
         ...(parsed.data.done !== undefined
           ? { completedAt: parsed.data.done ? new Date() : null }
           : {}),
-        ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes ?? null } : {}),
+        ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
+        ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes?.trim() || null } : {}),
         ...(parsed.data.description !== undefined ? { description: parsed.data.description || null } : {}),
       },
     });
@@ -795,6 +820,8 @@ learningRouter.patch("/sources/:id/units/:unitId", async (req, res) => {
         where: { studySourceUnitId: unit.id, droppedAt: null },
         data: { completedAt: parsed.data.done ? new Date() : null },
       });
+      // and so are the syllabus topics the user confirmed it covers (unit-topics.ts)
+      await syncUnitLinks(tx, unit.id);
     }
     const units = await tx.studySourceUnit.findMany({ where: { sourceId: unit.sourceId } });
     const progress = unitProgress(units);
@@ -808,6 +835,107 @@ learningRouter.patch("/sources/:id/units/:unitId", async (req, res) => {
       include: SOURCE_INCLUDE,
     });
   });
+  res.json({ source: await sourceView(req.userId, source) });
+});
+
+const addUnitSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  notes: z.string().max(5000).nullish(),
+});
+
+/** "+ Add chapter / video": a lesson at the end of the list, for sources you log as you go. */
+learningRouter.post("/sources/:id/units", async (req, res) => {
+  const parsed = addUnitSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: z.prettifyError(parsed.error) });
+  const existing = await prisma.studySource.findFirst({
+    where: { id: req.params.id, userId: req.userId },
+    include: { units: { select: { id: true, position: true, completedAt: true } } },
+  });
+  if (!existing) return res.status(404).json({ error: "Study source not found" });
+  if (existing.units.length === 0 && existing.completedUnits > 0) {
+    return res.status(400).json({ error: "This source counts progress without lessons — add its chapters instead" });
+  }
+  const position = existing.units.reduce((max, u) => Math.max(max, u.position), -1) + 1;
+  const source = await prisma.$transaction(async (tx) => {
+    await tx.studySourceUnit.create({
+      data: { sourceId: existing.id, position, title: parsed.data.title, notes: parsed.data.notes?.trim() || null },
+    });
+    return tx.studySource.update({
+      where: { id: existing.id },
+      data: { totalUnits: existing.units.length + 1, completedUnits: existing.units.filter((u) => u.completedAt).length },
+      include: SOURCE_INCLUDE,
+    });
+  });
+  res.status(201).json({ source: await sourceView(req.userId, source) });
+});
+
+const matchSchema = z.object({ notes: z.string().max(5000).nullish() });
+
+/**
+ * "Match to syllabus": Claude reads the lesson's title, description and "What I studied" note and suggests the
+ * syllabus topics it covers (syllabus-ai-match.ts). Suggestions only — nothing changes until the user confirms them
+ * (PATCH …/topics). Replaces earlier unreviewed suggestions; confirmed and rejected topics are left alone.
+ */
+learningRouter.post("/sources/:id/units/:unitId/match", async (req, res) => {
+  const parsed = matchSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: z.prettifyError(parsed.error) });
+  if (!aiMatchAvailable()) return res.status(503).json({ error: "Syllabus matching isn't set up on this server" });
+  const unit = await prisma.studySourceUnit.findFirst({
+    where: { id: req.params.unitId, source: { id: req.params.id, userId: req.userId } },
+    include: { source: { select: { title: true, level: true } }, topicLinks: true },
+  });
+  if (!unit) return res.status(404).json({ error: "Lesson not found" });
+  const notes = parsed.data.notes !== undefined ? parsed.data.notes?.trim() || null : unit.notes;
+  if (!notes?.trim() && !unit.description?.trim()) {
+    return res.status(400).json({ error: "Write what you studied first" });
+  }
+  if (!takeMatchQuota(req.userId)) return res.status(429).json({ error: "That's a lot of matching — try again in a while" });
+
+  const reviewed = new Set(unit.topicLinks.filter((l) => l.status !== "suggested").map((l) => l.syllabusItemId));
+  const candidates = candidatesFor(await loadTopics(req.userId), unit.source.level).filter((t) => !reviewed.has(t.id));
+  let suggestions;
+  try {
+    suggestions = await runAiMatch({ sourceTitle: unit.source.title, title: unit.title, description: unit.description, notes }, candidates);
+  } catch (e) {
+    if (e instanceof AiMatchError) return res.status(e.status).json({ error: e.message });
+    throw e;
+  }
+
+  const source = await prisma.$transaction(async (tx) => {
+    await tx.studySourceUnit.update({ where: { id: unit.id }, data: { notes, matchedAt: new Date() } });
+    await tx.sourceUnitTopic.deleteMany({ where: { unitId: unit.id, status: "suggested" } });
+    if (suggestions.length > 0) {
+      await tx.sourceUnitTopic.createMany({
+        data: suggestions.map((m) => ({ unitId: unit.id, syllabusItemId: m.id, status: "suggested" as const, origin: "ai" as const, confidence: m.confidence, reason: m.reason })),
+      });
+    }
+    return tx.studySource.findUniqueOrThrow({ where: { id: unit.sourceId }, include: SOURCE_INCLUDE });
+  });
+  res.json({ source: await sourceView(req.userId, source), found: suggestions.length });
+});
+
+const topicIds = z.array(z.string().min(1)).max(50).default([]);
+const topicsSchema = z
+  .object({ confirm: topicIds, reject: topicIds, add: topicIds, remove: topicIds })
+  .refine((d) => d.confirm.length + d.reject.length + d.add.length + d.remove.length > 0, { message: "Nothing to update" });
+
+/** Review a lesson's topics: confirm / reject Claude's suggestions, add one by hand, remove one (unit-topics.ts). */
+learningRouter.patch("/sources/:id/units/:unitId/topics", async (req, res) => {
+  const parsed = topicsSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: z.prettifyError(parsed.error) });
+  const unit = await prisma.studySourceUnit.findFirst({
+    where: { id: req.params.unitId, source: { id: req.params.id, userId: req.userId } },
+    select: { id: true, sourceId: true },
+  });
+  if (!unit) return res.status(404).json({ error: "Lesson not found" });
+  const ids = [...new Set(Object.values(parsed.data).flat())];
+  const owned = await prisma.syllabusItem.count({ where: { id: { in: ids }, userId: req.userId } });
+  if (owned !== ids.length) return res.status(400).json({ error: "Unknown syllabus topic" });
+
+  const source = await prisma.$transaction(async (tx) => {
+    await changeUnitTopics(tx, req.userId, unit.id, parsed.data);
+    return tx.studySource.findUniqueOrThrow({ where: { id: unit.sourceId }, include: SOURCE_INCLUDE });
+  }, { timeout: 15_000 });
   res.json({ source: await sourceView(req.userId, source) });
 });
 

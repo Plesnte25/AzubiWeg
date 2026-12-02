@@ -478,6 +478,7 @@ model SyllabusItem {
   roadmapTasks   RoadmapTask[]
   notes          Note[]
   exerciseAttempts ExerciseAttempt[]
+  sourceUnitLinks SourceUnitTopic[]
   createdAt      DateTime         @default(now())
 
   @@index([userId, level, sortOrder])
@@ -584,9 +585,53 @@ model StudySourceUnit {
   vocabCount  Int?
   // null = not done
   completedAt DateTime?
+  // last time the "what I studied" note was matched to the syllabus by Claude (services/learning/syllabus-ai-match.ts)
+  matchedAt   DateTime?
   tasks       RoadmapTask[]
+  topicLinks  SourceUnitTopic[]
 
   @@unique([sourceId, position])
+}
+
+// A syllabus topic a source lesson covers, as the user confirmed it (or as Claude suggested it, awaiting review).
+// Confirmed links apply once the lesson is done (services/learning/unit-topics.ts): a topic without an exercise
+// completes, one with an exercise goes to "learning" and onto today's ticket so passing it is the last step. The
+// applied* fields record exactly what a link changed, so unticking the lesson or removing the link undoes only that.
+model SourceUnitTopic {
+  id              String               @id @default(cuid())
+  unitId          String
+  unit            StudySourceUnit      @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  syllabusItemId  String
+  syllabusItem    SyllabusItem         @relation(fields: [syllabusItemId], references: [id], onDelete: Cascade)
+  status          SourceUnitTopicStatus
+  origin          SourceUnitTopicOrigin
+  // Claude's suggestions only: 0..1 and a one-line why
+  confidence      Float?
+  reason          String?
+  // set while the link's effect is in place (confirmed + lesson done)
+  appliedAt       DateTime?
+  // this link is what completed the topic (a no-exercise topic) — undone with it
+  completedByLink Boolean              @default(false)
+  // this link moved the topic from not_started to learning — undone with it, unless an attempt was made since
+  learningByLink  Boolean              @default(false)
+  // the topic task this link put on the ticket — dropped on undo if untouched
+  takenTaskId     String?
+  createdAt       DateTime             @default(now())
+
+  @@unique([unitId, syllabusItemId])
+  @@index([syllabusItemId])
+}
+
+enum SourceUnitTopicStatus {
+  suggested
+  confirmed
+  rejected
+}
+
+enum SourceUnitTopicOrigin {
+  ai
+  tags
+  manual
 }
 
 enum StudySourceType {

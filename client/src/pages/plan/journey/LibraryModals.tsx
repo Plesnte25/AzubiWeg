@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowClockwise, ArrowSquareOut, Check, Image, MagnifyingGlass, Minus, PencilSimple, Plus, Trash } from "@phosphor-icons/react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowClockwise, ArrowSquareOut, Check, Image, MagnifyingGlass, Minus, PencilSimple, Plus, Sparkle, Trash, X } from "@phosphor-icons/react";
 import { api, fetchFileBlobUrl, uploadFile } from "../../../api/client";
-import type { BookCandidate, SourcePreview, StudySource, StudySourceType, StudySourceUnit, StudySourceUnitLabel } from "../../../api/types";
+import type { BookCandidate, CefrLevel, SourcePreview, StudySource, StudySourceType, StudySourceUnit, StudySourceUnitLabel, TeachesTopic } from "../../../api/types";
 import { Chip } from "../../../components/ui/Chip";
+import { ProgressBar } from "../../../components/ui/ProgressBar";
+import { Segmented } from "../../../components/ui/Segmented";
 import { Modal } from "../../../components/ui/Modal";
 import { PillButton } from "../../../components/ui/PillButton";
 import { toast } from "../../../components/ui/Toast";
@@ -176,14 +178,344 @@ export function LibraryModal({ sources, stations, bp, onClose, onOpen, onAdd }: 
 
 // ── one source ──
 
+type SourceTab = "overview" | "lessons" | "settings";
+const LEVELS: CefrLevel[] = ["a1", "a2", "b1"];
+const passedTopic = (t: TeachesTopic) => t.masteryState === "passed" || t.masteryState === "mastered";
+
+/** Every syllabus topic the source's lessons cover (tag matches + confirmed), grouped by CEFR level, with how many
+ * lessons touch each. */
+function topicsByLevel(source: StudySource) {
+  const byId = new Map<string, TeachesTopic & { lessons: number }>();
+  for (const u of source.units) for (const t of u.teaches.topics) byId.set(t.id, { ...t, lessons: (byId.get(t.id)?.lessons ?? 0) + 1 });
+  return LEVELS.map((level) => ({ level, topics: [...byId.values()].filter((t) => t.level === level) })).filter((g) => g.topics.length > 0);
+}
+
+/**
+ * A source, in three tabs so nothing needs a long scroll: Overview (what it is, your progress, an introduction, and
+ * what it covers per CEFR level), Lessons (the chapter / video list with what you studied in each) and Settings
+ * (ticket, station, cover, chapters). "Edit details" renames it and sets author, level and the introduction.
+ */
 export function SourceModal({ source, stations, pickable, onClose }: { source: StudySource; stations: Station[]; pickable: Station[]; onClose: () => void }) {
   const refresh = useSourceRefresh();
-  const fileRef = useRef<HTMLInputElement>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [tab, setTab] = useState<SourceTab>("overview");
+  // same query Journey already holds: whether "Match to syllabus" (Claude) is set up on the server
+  const { data: sourcesData } = useQuery({ queryKey: ["learning", "sources"], queryFn: api.learningSources });
+  const aiMatch = !!sourcesData?.aiMatch;
+  const k = sourceKind(source.type);
+  const unit = useMutation({ mutationFn: (v: { id: string; done: boolean }) => api.toggleSourceUnit(source.id, v.id, v.done), onSuccess: refresh, onError });
+  const del = useMutation({
+    mutationFn: () => api.deleteStudySource(source.id),
+    onSuccess: () => {
+      toast.success("Source deleted");
+      refresh();
+      onClose();
+    },
+    onError,
+  });
+  const lessonsWord = source.unitLabel[0]!.toUpperCase() + source.unitLabel.slice(1);
+  const toReview = source.units.reduce((n, u) => n + u.teaches.suggestions.length, 0);
+
+  return (
+    <Modal
+      title={source.title}
+      tag={k}
+      bg={SOURCE_COLOR[k]}
+      width={720}
+      onClose={onClose}
+      footer={
+        <>
+          {confirmDelete ? (
+            <PillButton variant="secondary" style={{ minWidth: 110, background: "var(--tomato)", color: "var(--onTile)" }} disabled={del.isPending} onClick={() => del.mutate()}>
+              Really delete
+            </PillButton>
+          ) : (
+            <PillButton variant="secondary" style={{ minWidth: 110 }} icon={<Trash size={15} weight="fill" aria-hidden="true" />} onClick={() => setConfirmDelete(true)}>
+              Delete
+            </PillButton>
+          )}
+          <PillButton className="flex-1" onClick={onClose}>
+            Done
+          </PillButton>
+        </>
+      }
+    >
+      <div className="shrink-0">
+        <Segmented
+          label="Source sections"
+          value={tab}
+          onChange={setTab}
+          options={[
+            ["overview", "Overview"],
+            ["lessons", `${lessonsWord}${source.units.length ? ` · ${source.units.length}` : ""}${toReview ? " ✦" : ""}`],
+            ["settings", "Settings"],
+          ]}
+        />
+      </div>
+      {tab === "overview" && <SourceOverview source={source} onLessons={() => setTab("lessons")} />}
+      {tab === "lessons" && (
+        <div className="flex shrink-0 flex-col gap-2">
+          {source.units.length === 0 && source.completedUnits > 0 && <ListUnits source={source} />}
+          {source.units.map((u) => (
+            <UnitRow
+              key={u.id}
+              sourceId={source.id}
+              unit={u}
+              unitLabel={source.unitLabel}
+              aiMatch={aiMatch}
+              date={source.plan.dates[u.id] ?? null}
+              next={source.plan.nextUnitId === u.id}
+              onToggle={(done) => unit.mutate({ id: u.id, done })}
+            />
+          ))}
+          {(source.units.length > 0 || source.completedUnits === 0) && <AddUnit source={source} />}
+        </div>
+      )}
+      {tab === "settings" && <SourceSettings source={source} stations={stations} pickable={pickable} />}
+    </Modal>
+  );
+}
+
+/** A counter-only source ("14/40 episodes"): turn it into a list so each one can hold what you studied. */
+function ListUnits({ source }: { source: StudySource }) {
+  const refresh = useSourceRefresh();
+  const count = Math.max(source.totalUnits ?? 0, source.completedUnits);
+  const list = useMutation({
+    mutationFn: () => api.updateStudySource(source.id, { listUnits: true }),
+    onSuccess: () => {
+      toast.success(`${count} ${source.unitLabel} listed — rename them as you go`);
+      refresh();
+    },
+    onError,
+  });
+  return (
+    <div className="flex flex-col gap-2" style={section}>
+      <span style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.45 }}>
+        You're counting this one ({sourceProgress(source).label}) without a list. List the {source.unitLabel} to name each one, note what you studied
+        in it and match it to your syllabus. Your {source.completedUnits} done stay ticked.
+      </span>
+      <PillButton height={40} className="self-start" icon={<Plus size={14} weight="bold" aria-hidden="true" />} disabled={list.isPending} onClick={() => list.mutate()}>
+        List the {source.unitLabel} ({count})
+      </PillButton>
+    </div>
+  );
+}
+
+const section: CSSProperties = { border: "2.5px solid var(--line)", borderRadius: 16, background: "var(--plain)", color: "var(--plainText)", padding: 14 };
+const sectionTitle: CSSProperties = { fontSize: 13, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase" };
+
+/** Overview: header card with progress, the introduction, what it covers per CEFR level, and what's next. */
+function SourceOverview({ source, onLessons }: { source: StudySource; onLessons: () => void }) {
+  const refresh = useSourceRefresh();
+  const [editing, setEditing] = useState(false);
   const p = sourceProgress(source);
   const k = sourceKind(source.type);
+  const Icon = SOURCE_ICON[k];
+  const cover = useCover(source);
   const log = useMutation({ mutationFn: (d: number) => api.logSourceProgress(source.id, d), onSuccess: refresh, onError });
-  const unit = useMutation({ mutationFn: (v: { id: string; done: boolean }) => api.toggleSourceUnit(source.id, v.id, v.done), onSuccess: refresh, onError });
+  const groups = topicsByLevel(source);
+  const toReview = source.units.reduce((n, u) => n + u.teaches.suggestions.length, 0);
+  const next = source.units.find((u) => u.id === source.plan.nextUnitId) ?? null;
+  const nextDate = next ? source.plan.dates[next.id] : undefined;
+
+  if (editing) return <SourceDetailsForm source={source} onDone={() => setEditing(false)} />;
+
+  return (
+    <div className="flex shrink-0 flex-col gap-3">
+      <div className="flex gap-3.5" style={section}>
+        <div
+          className="flex shrink-0 items-center justify-center overflow-hidden"
+          style={{
+            width: 84,
+            height: 112,
+            borderRadius: 10,
+            border: "2.5px solid var(--line)",
+            background: SOURCE_COLOR[k],
+            color: "var(--onTile)",
+            backgroundImage: cover ? `url("${cover}")` : undefined,
+            backgroundSize: "cover",
+            backgroundPosition: "center",
+          }}
+        >
+          {!cover && <Icon size={30} weight="fill" aria-hidden="true" />}
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          {/* the title is the window's own heading; the card adds who made it, the level and your progress */}
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5" style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.4 }}>
+              <span style={{ textTransform: "capitalize" }}>{k}</span>
+              {source.provider ? <span>· {source.provider}</span> : <span style={{ color: "var(--plainMuted)" }}>· no author yet</span>}
+              {source.level && (
+                <span style={{ padding: "1px 8px", borderRadius: 999, border: "2px solid var(--line)", background: "var(--lemon)", color: "var(--onTile)", fontSize: 12.5, fontWeight: 700 }}>
+                  {source.level.toUpperCase()}
+                </span>
+              )}
+          </span>
+          <div className="mt-auto flex flex-col gap-1.5">
+            <div className="flex items-center justify-between" style={{ fontSize: 15, fontWeight: 700 }}>
+              <span>{p.label}</span>
+              {p.total ? <span>{p.pct}%</span> : null}
+            </div>
+            <ProgressBar value={p.total ? p.pct : 0} label={`${source.title} progress`} track="var(--plain2)" />
+            {source.units.length === 0 && (
+              <div className="flex gap-1.5">
+                <PillButton height={34} variant="secondary" icon={<Minus size={13} weight="bold" aria-hidden="true" />} disabled={log.isPending || p.done <= 0} onClick={() => log.mutate(-1)}>
+                  1
+                </PillButton>
+                <PillButton height={34} icon={<Plus size={13} weight="bold" aria-hidden="true" />} disabled={log.isPending || (p.total !== null && p.done >= p.total)} onClick={() => log.mutate(1)}>
+                  1 {singular(source.unitLabel)}
+                </PillButton>
+              </div>
+            )}
+            <PillButton height={34} variant="secondary" className="self-start" icon={<PencilSimple size={14} weight="fill" aria-hidden="true" />} onClick={() => setEditing(true)}>
+              Edit details
+            </PillButton>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1.5" style={section}>
+        <span style={sectionTitle}>About</span>
+        {source.notes ? (
+          <p className="m-0" style={{ fontSize: 15, fontWeight: 500, lineHeight: 1.5, whiteSpace: "pre-line" }}>
+            {source.notes}
+          </p>
+        ) : (
+          <button type="button" onClick={() => setEditing(true)} className="cursor-pointer self-start border-0 bg-transparent p-0 text-left" style={{ fontSize: 15, fontWeight: 600, color: "var(--plainMuted)" }}>
+            Add a short introduction: what this is and why you're using it.
+          </button>
+        )}
+        {source.url && (
+          <a href={source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 self-start" style={{ fontSize: 14, fontWeight: 700, color: "inherit" }}>
+            <ArrowSquareOut size={15} weight="bold" aria-hidden="true" />
+            Open the source
+          </a>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-2.5" style={section}>
+        <span style={sectionTitle}>What it covers</span>
+        {groups.length === 0 ? (
+          <span style={{ fontSize: 15, fontWeight: 500, color: "var(--plainMuted)" }}>
+            No syllabus topics yet.{" "}
+            <button type="button" onClick={onLessons} className="cursor-pointer border-0 bg-transparent p-0" style={{ font: "inherit", color: "inherit", fontWeight: 700, textDecoration: "underline" }}>
+              Open {source.unitLabel}
+            </button>
+            , write what you studied in each, and match it to your syllabus.
+          </span>
+        ) : (
+          groups.map((g) => {
+            const done = g.topics.filter(passedTopic).length;
+            return (
+              <div key={g.level} className="flex flex-col gap-1.5">
+                <span style={{ fontSize: 15, fontWeight: 700 }}>
+                  {g.level.toUpperCase()} · {g.topics.length} topic{g.topics.length === 1 ? "" : "s"}
+                  <span style={{ color: "var(--plainMuted)", fontWeight: 600 }}> · {done} done</span>
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {g.topics.map((t) => (
+                    <TopicPill key={t.id} topic={t} suffix={t.lessons > 1 ? ` · ${t.lessons} ${source.unitLabel}` : undefined} />
+                  ))}
+                </div>
+              </div>
+            );
+          })
+        )}
+        {toReview > 0 && (
+          <button type="button" onClick={onLessons} className="inline-flex cursor-pointer items-center gap-1.5 self-start border-0 bg-transparent p-0" style={{ fontSize: 14, fontWeight: 700, color: "inherit" }}>
+            <Sparkle size={14} weight="fill" aria-hidden="true" />
+            {toReview} suggested topic{toReview === 1 ? "" : "s"} to review in {source.unitLabel}
+          </button>
+        )}
+      </div>
+
+      {source.units.length > 0 && (
+        <div className="flex flex-col gap-1.5" style={section}>
+          <span style={sectionTitle}>Next up</span>
+          <span style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.4 }}>
+            {!next
+              ? `Every ${singular(source.unitLabel)} is done.`
+              : `${next.position + 1}. ${next.title}${source.dailyLesson && nextDate ? ` · ${lessonDateLabel(nextDate)}` : ""}`}
+          </span>
+          {next && source.dailyLesson && source.plan.finishDate && (
+            <span style={{ fontSize: 14, fontWeight: 500, color: "var(--plainMuted)" }}>One a study day on your ticket, finished by {lessonDateLabel(source.plan.finishDate)}.</span>
+          )}
+          <button type="button" onClick={onLessons} className="cursor-pointer self-start border-0 bg-transparent p-0" style={{ fontSize: 14, fontWeight: 700, color: "inherit", textDecoration: "underline" }}>
+            See all {source.unitLabel}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "Edit details": title, author / channel, CEFR level and a short introduction (the source's notes). */
+function SourceDetailsForm({ source, onDone }: { source: StudySource; onDone: () => void }) {
+  const refresh = useSourceRefresh();
+  const [title, setTitle] = useState(source.title);
+  const [provider, setProvider] = useState(source.provider ?? "");
+  const [level, setLevel] = useState<CefrLevel | null>(source.level);
+  const [intro, setIntro] = useState(source.notes ?? "");
+  const save = useMutation({
+    mutationFn: () => api.updateStudySource(source.id, { title: title.trim(), provider: provider.trim() || null, level, notes: intro.trim() || null }),
+    onSuccess: () => {
+      toast.success("Details saved");
+      refresh();
+      onDone();
+    },
+    onError,
+  });
+  const label: CSSProperties = { fontSize: 14, fontWeight: 700 };
+  return (
+    <div className="flex shrink-0 flex-col gap-3" style={section}>
+      <label className="flex flex-col gap-1">
+        <span style={label}>Title</span>
+        <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} autoFocus style={field} />
+      </label>
+      <label className="flex flex-col gap-1">
+        <span style={label}>Author / channel / publisher</span>
+        <input value={provider} onChange={(e) => setProvider(e.target.value)} maxLength={120} placeholder="e.g. Hueber, Easy German, DW" style={field} />
+      </label>
+      <div className="flex flex-col gap-1">
+        <span style={label}>Level</span>
+        <div className="flex flex-wrap gap-1.5">
+          {LEVELS.map((l) => (
+            <Chip key={l} size="sm" selected={level === l} onClick={() => setLevel(l)}>
+              {l.toUpperCase()}
+            </Chip>
+          ))}
+          <Chip size="sm" selected={level === null} onClick={() => setLevel(null)}>
+            Not set
+          </Chip>
+        </div>
+      </div>
+      <label className="flex flex-col gap-1">
+        <span style={label}>Introduction</span>
+        <textarea
+          value={intro}
+          onChange={(e) => setIntro(e.target.value)}
+          maxLength={1000}
+          placeholder="What it is, what it's good for, how you use it."
+          style={{ ...area, fontSize: 15 }}
+        />
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--plainMuted)" }}>{intro.length}/1000</span>
+      </label>
+      <div className="flex gap-2">
+        <PillButton height={42} variant="secondary" onClick={onDone}>
+          Cancel
+        </PillButton>
+        <PillButton height={42} className="flex-1" disabled={!title.trim() || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? "Saving…" : "Save details"}
+        </PillButton>
+      </div>
+    </div>
+  );
+}
+
+/** Settings: the daily lesson on your ticket, the station it fuels, the cover, a book's chapters and a fresh lookup. */
+function SourceSettings({ source, stations, pickable }: { source: StudySource; stations: Station[]; pickable: Station[] }) {
+  const refresh = useSourceRefresh();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const k = sourceKind(source.type);
   const link = useMutation({
     mutationFn: (stationKey: string | null) => api.updateStudySource(source.id, { stationKey }),
     onSuccess: (_, key) => {
@@ -223,15 +555,6 @@ export function SourceModal({ source, stations, pickable, onClose }: { source: S
     onError: () => toast.info("Couldn't find details for this one — edit them by hand"),
   });
   const missingDetails = !source.provider || (!source.coverImageUrl && !source.coverFileId) || (!source.totalUnits && source.units.length === 0);
-  const del = useMutation({
-    mutationFn: () => api.deleteStudySource(source.id),
-    onSuccess: () => {
-      toast.success("Source deleted");
-      refresh();
-      onClose();
-    },
-    onError,
-  });
   const choices = [...new Map([...pickable, ...stations.filter((s) => s.key === source.stationKey)].map((s) => [s.key, s])).values()];
   const daily = useMutation({
     mutationFn: (data: { dailyLesson?: boolean; minutesPerUnit?: number | null }) => api.updateStudySource(source.id, data),
@@ -241,79 +564,15 @@ export function SourceModal({ source, stations, pickable, onClose }: { source: S
     },
     onError,
   });
-
   return (
-    <Modal
-      title={source.title}
-      tag={`${k}${source.provider ? ` · ${source.provider}` : ""}`}
-      subtitle={p.label}
-      bg={SOURCE_COLOR[k]}
-      onClose={onClose}
-      footer={
-        <>
-          {confirmDelete ? (
-            <PillButton variant="secondary" style={{ minWidth: 110, background: "var(--tomato)", color: "var(--onTile)" }} disabled={del.isPending} onClick={() => del.mutate()}>
-              Really delete
-            </PillButton>
-          ) : (
-            <PillButton variant="secondary" style={{ minWidth: 110 }} icon={<Trash size={15} weight="fill" aria-hidden="true" />} onClick={() => setConfirmDelete(true)}>
-              Delete
-            </PillButton>
-          )}
-          <PillButton className="flex-1" onClick={onClose}>
-            Done
-          </PillButton>
-        </>
-      }
-    >
-      <div className="flex shrink-0 overflow-hidden" style={{ border: "2.5px solid var(--line)", borderRadius: 16, background: "var(--plain)", color: "var(--plainText)" }}>
-        <div className="w-full">
-          <Thumb source={source} height={120} />
+    <div className="flex shrink-0 flex-col gap-3">
+      {source.units.length > 0 && (
+        <div style={section}>
+          <DailyLesson source={source} pending={daily.isPending} onChange={(d) => daily.mutate(d)} />
         </div>
-      </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <PillButton height={40} variant="secondary" icon={<Minus size={14} weight="bold" aria-hidden="true" />} disabled={log.isPending || p.done <= 0} onClick={() => log.mutate(-1)}>
-          1
-        </PillButton>
-        <PillButton height={40} icon={<Plus size={14} weight="bold" aria-hidden="true" />} disabled={log.isPending || (p.total !== null && p.done >= p.total)} onClick={() => log.mutate(1)}>
-          1 {source.unitLabel.replace(/s$/, "")}
-        </PillButton>
-        <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && cover.mutate(e.target.files[0])} />
-        <PillButton height={40} variant="secondary" icon={<Image size={15} weight="fill" aria-hidden="true" />} disabled={cover.isPending} onClick={() => fileRef.current?.click()}>
-          {source.coverFileId ? "Change cover" : "Add cover"}
-        </PillButton>
-        {source.url && !source.coverFileId && (
-          <PillButton
-            height={40}
-            variant="secondary"
-            icon={<ArrowClockwise size={15} weight="bold" aria-hidden="true" />}
-            disabled={refetchCover.isPending}
-            onClick={() => refetchCover.mutate()}
-            aria-label="Fetch the cover from the link again"
-          >
-            Refresh
-          </PillButton>
-        )}
-        {missingDetails && (source.type === "book" || source.type === "audio" || !!source.url) && (
-          <PillButton
-            height={40}
-            variant="secondary"
-            icon={<MagnifyingGlass size={15} weight="bold" aria-hidden="true" />}
-            disabled={fetchDetails.isPending}
-            onClick={() => fetchDetails.mutate()}
-          >
-            {fetchDetails.isPending ? "Looking…" : "Fetch details"}
-          </PillButton>
-        )}
-        {source.url && (
-          <a href={source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5" style={{ height: 40, padding: "0 14px", border: "2.5px solid var(--line)", borderRadius: 999, background: "var(--plain)", color: "var(--plainText)", fontWeight: 700, fontSize: 14 }}>
-            <ArrowSquareOut size={15} weight="bold" aria-hidden="true" />
-            Open
-          </a>
-        )}
-      </div>
-      <div className="flex shrink-0 flex-col gap-2">
-        <span style={eyebrow}>Fuel for station</span>
+      )}
+      <div className="flex flex-col gap-2" style={section}>
+        <span style={sectionTitle}>Fuel for station</span>
         <div className="flex flex-wrap gap-1.5">
           {choices.map((s) => (
             <Chip key={s.key} size="sm" selected={source.stationKey === s.key} onClick={() => link.mutate(s.key)}>
@@ -325,36 +584,45 @@ export function SourceModal({ source, stations, pickable, onClose }: { source: S
           </Chip>
         </div>
       </div>
-      {k === "book" && <BookChapters source={source} />}
-      {source.units.length > 0 && <DailyLesson source={source} pending={daily.isPending} onChange={(d) => daily.mutate(d)} />}
-      {source.plan.covered.length > 0 && (
-        <div className="flex shrink-0 flex-col gap-2">
-          <span style={eyebrow}>Topics covered so far · {source.plan.covered.length}</span>
-          <div className="flex flex-wrap gap-1">
-            {source.plan.covered.map((t) => (
-              <TopicPill key={t.id} topic={t} suffix={t.lessons > 1 ? ` · ${t.lessons} lessons` : undefined} />
-            ))}
-          </div>
+      {k === "book" && (
+        <div className="flex flex-col gap-2" style={section}>
+          <span style={sectionTitle}>Chapters</span>
+          <BookChapters source={source} />
         </div>
       )}
-      {source.units.length > 0 && (
-        <div className="flex shrink-0 flex-col gap-1.5">
-          <span style={eyebrow}>
-            {source.unitLabel[0]!.toUpperCase() + source.unitLabel.slice(1)} · {source.units.filter((u) => u.completedAt).length}/{source.units.length}
-          </span>
-          {source.units.map((u) => (
-            <UnitRow
-              key={u.id}
-              sourceId={source.id}
-              unit={u}
-              date={source.plan.dates[u.id] ?? null}
-              next={source.plan.nextUnitId === u.id}
-              onToggle={(done) => unit.mutate({ id: u.id, done })}
-            />
-          ))}
+      <div className="flex flex-col gap-2" style={section}>
+        <span style={sectionTitle}>Cover and details</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && cover.mutate(e.target.files[0])} />
+          <PillButton height={40} variant="secondary" icon={<Image size={15} weight="fill" aria-hidden="true" />} disabled={cover.isPending} onClick={() => fileRef.current?.click()}>
+            {source.coverFileId ? "Change cover" : "Add cover"}
+          </PillButton>
+          {source.url && !source.coverFileId && (
+            <PillButton
+              height={40}
+              variant="secondary"
+              icon={<ArrowClockwise size={15} weight="bold" aria-hidden="true" />}
+              disabled={refetchCover.isPending}
+              onClick={() => refetchCover.mutate()}
+              aria-label="Fetch the cover from the link again"
+            >
+              Refresh cover
+            </PillButton>
+          )}
+          {missingDetails && (source.type === "book" || source.type === "audio" || !!source.url) && (
+            <PillButton
+              height={40}
+              variant="secondary"
+              icon={<MagnifyingGlass size={15} weight="bold" aria-hidden="true" />}
+              disabled={fetchDetails.isPending}
+              onClick={() => fetchDetails.mutate()}
+            >
+              {fetchDetails.isPending ? "Looking…" : "Fetch details"}
+            </PillButton>
+          )}
         </div>
-      )}
-    </Modal>
+      </div>
+    </div>
   );
 }
 
@@ -474,16 +742,40 @@ function DailyLesson({ source, pending, onChange }: { source: StudySource; pendi
   );
 }
 
+/** "chapter" from "chapters" — the source's own word for one unit. */
+const singular = (label: StudySourceUnitLabel) => label.replace(/s$/, "");
+
+const smallButton: CSSProperties = { color: "var(--plainMuted)", fontSize: 13.5, fontWeight: 700 };
+const smallArea: CSSProperties = { resize: "vertical", padding: "8px 10px", border: "2px solid var(--line)", borderRadius: 10, background: "var(--plain2)", color: "var(--plainText)", fontSize: 15, lineHeight: 1.45, fontFamily: "inherit" };
+
 /**
  * One lesson: its own checkbox (completion), then the title, when it comes up on the ticket, a short description of
- * what it covers and the syllabus topics it teaches. Tapping the text expands everything (grammar points, culture,
- * new words); the pencil edits the description (fetched descriptions can be corrected, others written).
+ * what it covers and the syllabus topics it teaches. Tapping the title expands everything: grammar points, culture, new
+ * words, the edit links, and the study panel (what you studied, Claude's topic suggestions, the topics it covers). The pencils rename
+ * the lesson and edit the description.
  */
-function UnitRow({ sourceId, unit, date, next, onToggle }: { sourceId: string; unit: StudySourceUnit; date: string | null; next: boolean; onToggle: (done: boolean) => void }) {
+function UnitRow({
+  sourceId,
+  unit,
+  unitLabel,
+  aiMatch,
+  date,
+  next,
+  onToggle,
+}: {
+  sourceId: string;
+  unit: StudySourceUnit;
+  unitLabel: StudySourceUnitLabel;
+  aiMatch: boolean;
+  date: string | null;
+  next: boolean;
+  onToggle: (done: boolean) => void;
+}) {
   const refresh = useSourceRefresh();
   const done = !!unit.completedAt;
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
+  const [title, setTitle] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: (text: string) => api.updateUnitDescription(sourceId, unit.id, text.trim() || null),
     onSuccess: () => {
@@ -492,10 +784,19 @@ function UnitRow({ sourceId, unit, date, next, onToggle }: { sourceId: string; u
     },
     onError,
   });
+  const rename = useMutation({
+    mutationFn: (text: string) => api.updateUnitTitle(sourceId, unit.id, text.trim()),
+    onSuccess: () => {
+      setTitle(null);
+      refresh();
+    },
+    onError,
+  });
+  const pending = unit.teaches.suggestions.length;
   return (
     <div
       className="flex items-start gap-2.5"
-      style={{ padding: "8px 10px", borderRadius: 12, border: "2px solid var(--line)", background: "var(--plain)", color: "var(--plainText)" }}
+      style={{ padding: "12px 14px", borderRadius: 14, border: "2.5px solid var(--line)", background: "var(--plain)", color: "var(--plainText)" }}
     >
       <button
         type="button"
@@ -504,39 +805,73 @@ function UnitRow({ sourceId, unit, date, next, onToggle }: { sourceId: string; u
         aria-label={`${unit.title}: ${done ? "done" : "not done"}`}
         onClick={() => onToggle(!done)}
         className="flex shrink-0 cursor-pointer items-center justify-center p-0"
-        style={{ width: 22, height: 22, marginTop: 1, borderRadius: 6, border: "2.5px solid var(--line)", background: done ? "var(--mint)" : "transparent", color: "var(--onTile)" }}
+        style={{ width: 24, height: 24, marginTop: 1, borderRadius: 7, border: "2.5px solid var(--line)", background: done ? "var(--mint)" : "transparent", color: "var(--onTile)" }}
       >
-        {done && <Check size={11} weight="bold" aria-hidden="true" />}
+        {done && <Check size={13} weight="bold" aria-hidden="true" />}
       </button>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className="flex cursor-pointer flex-col gap-0.5 border-0 bg-transparent p-0 text-left"
-          style={{ color: "inherit", font: "inherit" }}
-        >
-          <span className="flex min-w-0 items-center gap-2" style={{ maxWidth: "100%" }}>
-            <span className={open ? "min-w-0" : "min-w-0 truncate"} style={{ fontSize: 14, fontWeight: 600, textDecoration: done ? "line-through" : "none", opacity: done ? 0.55 : 1 }}>
-              {unit.position + 1}. {unit.title}
+        {title !== null ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && title.trim()) rename.mutate(title);
+                if (e.key === "Escape") {
+                  // cancels the rename, not the whole modal (Modal listens on document)
+                  e.stopPropagation();
+                  setTitle(null);
+                }
+              }}
+              maxLength={200}
+              autoFocus
+              aria-label={`Name of ${singular(unitLabel)} ${unit.position + 1}`}
+              style={{ ...field, height: 38, fontSize: 15, flex: "1 1 160px", width: "auto" }}
+            />
+            <PillButton height={34} disabled={!title.trim() || rename.isPending} onClick={() => rename.mutate(title)}>
+              Save
+            </PillButton>
+            <PillButton height={34} variant="secondary" onClick={() => setTitle(null)}>
+              Cancel
+            </PillButton>
+          </div>
+        ) : (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className="flex cursor-pointer flex-col gap-0.5 border-0 bg-transparent p-0 text-left"
+            style={{ color: "inherit", font: "inherit" }}
+          >
+            <span className="flex min-w-0 items-center gap-2" style={{ maxWidth: "100%" }}>
+              <span className={open ? "min-w-0" : "min-w-0 truncate"} style={{ fontSize: 16, fontWeight: 700, textDecoration: done ? "line-through" : "none", opacity: done ? 0.55 : 1 }}>
+                {unit.position + 1}. {unit.title}
+              </span>
+              {date && !done && (
+                <span
+                  className="shrink-0"
+                  style={{ padding: "1px 7px", borderRadius: 999, border: "2px solid var(--line)", background: next ? "var(--lemon)" : "transparent", color: next ? "var(--onTile)" : "inherit", fontSize: 12.5, fontWeight: 700 }}
+                >
+                  {lessonDateLabel(date)}
+                </span>
+              )}
+              {pending > 0 && !open && (
+                <span className="inline-flex shrink-0 items-center gap-1" style={{ padding: "1px 7px", borderRadius: 999, border: "2px solid var(--line)", background: "var(--lilac)", color: "var(--onTile)", fontSize: 12.5, fontWeight: 700 }}>
+                  <Sparkle size={11} weight="fill" aria-hidden="true" />
+                  {pending} to review
+                </span>
+              )}
             </span>
-            {date && !done && (
-              <span
-                className="shrink-0"
-                style={{ padding: "1px 7px", borderRadius: 999, border: "2px solid var(--line)", background: next ? "var(--lemon)" : "transparent", color: next ? "var(--onTile)" : "inherit", fontSize: 11.5, fontWeight: 700 }}
-              >
-                {lessonDateLabel(date)}
+            {unit.description && draft === null && (
+              <span className={open ? undefined : "line-clamp-2"} style={{ fontSize: 14.5, fontWeight: 500, lineHeight: 1.45, color: "var(--plainMuted)", whiteSpace: "pre-line" }}>
+                {unit.description}
               </span>
             )}
-          </span>
-          {unit.description && draft === null && (
-            <span className={open ? undefined : "line-clamp-2"} style={{ fontSize: 12.5, fontWeight: 500, lineHeight: 1.35, color: "var(--plainMuted)", whiteSpace: "pre-line" }}>
-              {unit.description}
-            </span>
-          )}
-        </button>
+          </button>
+        )}
         <div style={{ marginTop: 3 }}>
-          <TeachesSummary teaches={unit.teaches} full={open} />
+          {/* expanded, the topics are listed (and editable) in the study panel below */}
+          <TeachesSummary teaches={open ? { ...unit.teaches, topics: [] } : unit.teaches} full={open} />
         </div>
         {draft !== null ? (
           <div className="flex flex-col gap-1.5" style={{ marginTop: 4 }}>
@@ -548,7 +883,7 @@ function UnitRow({ sourceId, unit, date, next, onToggle }: { sourceId: string; u
               autoFocus
               aria-label={`What ${unit.title} covers`}
               placeholder="What this lesson covers…"
-              style={{ resize: "vertical", padding: "8px 10px", border: "2px solid var(--line)", borderRadius: 10, background: "var(--plain2)", color: "var(--plainText)", fontSize: 13, fontFamily: "inherit" }}
+              style={smallArea}
             />
             <div className="flex gap-1.5">
               <PillButton height={34} disabled={save.isPending} onClick={() => save.mutate(draft)}>
@@ -560,22 +895,298 @@ function UnitRow({ sourceId, unit, date, next, onToggle }: { sourceId: string; u
             </div>
           </div>
         ) : (
-          (open || !unit.description) && (
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(true);
-                setDraft(unit.description ?? "");
-              }}
-              className="flex cursor-pointer items-center gap-1 self-start border-0 bg-transparent p-0"
-              style={{ color: "var(--plainMuted)", fontSize: 12, fontWeight: 700 }}
-            >
-              <PencilSimple size={12} weight="fill" aria-hidden="true" />
-              {unit.description ? "Edit description" : "Add a description"}
-            </button>
+          // edit links only on an opened row, so a long list stays a clean list of titles
+          open && (
+            <div className="flex flex-wrap gap-x-3 gap-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(true);
+                  setDraft(unit.description ?? "");
+                }}
+                className="flex cursor-pointer items-center gap-1 self-start border-0 bg-transparent p-0"
+                style={smallButton}
+              >
+                <PencilSimple size={12} weight="fill" aria-hidden="true" />
+                {unit.description ? "Edit description" : "Add a description"}
+              </button>
+              {title === null && (
+                <button type="button" onClick={() => setTitle(unit.title)} className="flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0" style={smallButton}>
+                  <PencilSimple size={12} weight="fill" aria-hidden="true" />
+                  Rename
+                </button>
+              )}
+            </div>
           )
         )}
+        {open && <UnitStudy sourceId={sourceId} unit={unit} unitLabel={unitLabel} aiMatch={aiMatch} />}
       </div>
+    </div>
+  );
+}
+
+/**
+ * A lesson's study panel: "What I studied" (the note), "Match to syllabus" (Claude suggests topics from it), the
+ * suggestions to confirm or reject, the topics it covers (removable), and "+ Add topic" to pick one by hand. Confirmed
+ * topics count once the lesson is ticked: a topic without an exercise completes, one with an exercise goes on today's
+ * ticket so passing it is the last step (server: services/learning/unit-topics.ts).
+ */
+function UnitStudy({ sourceId, unit, unitLabel, aiMatch }: { sourceId: string; unit: StudySourceUnit; unitLabel: StudySourceUnitLabel; aiMatch: boolean }) {
+  const refresh = useSourceRefresh();
+  const [notes, setNotes] = useState(unit.notes ?? "");
+  const [picking, setPicking] = useState(false);
+  const done = !!unit.completedAt;
+  const dirty = notes.trim() !== (unit.notes ?? "").trim();
+  const { topics, suggestions } = unit.teaches;
+  const saveNotes = useMutation({
+    mutationFn: () => api.updateUnitNotes(sourceId, unit.id, notes.trim() || null),
+    onSuccess: refresh,
+    onError,
+  });
+  const match = useMutation({
+    mutationFn: () => api.matchUnitTopics(sourceId, unit.id, notes.trim() || null),
+    onSuccess: (r) => {
+      if (r.found === 0) toast.info("No clear syllabus topics in that — add one by hand if you like");
+      refresh();
+    },
+    onError,
+  });
+  const change = useMutation({
+    mutationFn: (c: Partial<{ confirm: string[]; reject: string[]; add: string[]; remove: string[] }>) => api.updateUnitTopics(sourceId, unit.id, c),
+    onSuccess: (_, c) => {
+      const added = (c.confirm?.length ?? 0) + (c.add?.length ?? 0);
+      if (added > 0 && done) toast.success("Counted toward your syllabus");
+      refresh();
+    },
+    onError,
+  });
+  const busy = change.isPending;
+  const exerciseNote = done
+    ? "Topics with an exercise go on today's ticket — pass the exercise to finish them."
+    : `Confirmed topics count when you tick this ${singular(unitLabel)}. Ones with an exercise then go on your ticket.`;
+  const iconButton = (label: string, onClick: () => void, icon: ReactNode, bg = "var(--plain)") => (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={busy}
+      onClick={onClick}
+      className="flex shrink-0 cursor-pointer items-center justify-center p-0"
+      style={{ width: 26, height: 26, borderRadius: 8, border: "2px solid var(--line)", background: bg, color: bg === "var(--plain)" ? "var(--plainText)" : "var(--onTile)" }}
+    >
+      {icon}
+    </button>
+  );
+
+  return (
+    <div className="flex flex-col gap-2" style={{ marginTop: 8, paddingTop: 8, borderTop: "2px dashed var(--line)" }}>
+      <label className="flex flex-col gap-1">
+        <span style={{ fontSize: 14, fontWeight: 700, color: "var(--plainMuted)" }}>What I studied</span>
+        <textarea
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          maxLength={5000}
+          rows={2}
+          lang="de"
+          placeholder="e.g. Dativ-Präpositionen (mit, nach, aus), Körperteile, einen Termin beim Arzt machen"
+          style={smallArea}
+        />
+      </label>
+      <div className="flex flex-wrap gap-1.5">
+        {aiMatch && (
+          <PillButton
+            height={34}
+            icon={<Sparkle size={14} weight="fill" aria-hidden="true" />}
+            disabled={match.isPending || (!notes.trim() && !unit.description)}
+            onClick={() => match.mutate()}
+          >
+            {match.isPending ? "Matching…" : "Match to syllabus"}
+          </PillButton>
+        )}
+        {dirty && (
+          <PillButton height={34} variant="secondary" disabled={saveNotes.isPending} onClick={() => saveNotes.mutate()}>
+            Save note
+          </PillButton>
+        )}
+      </div>
+
+      {suggestions.length > 0 && (
+        <div className="flex flex-col gap-1.5" style={{ padding: 8, borderRadius: 10, border: "2px solid var(--line)", background: "var(--plain2)" }}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex-1" style={{ fontSize: 14, fontWeight: 700 }}>
+              Claude thinks this covers
+            </span>
+            <button type="button" disabled={busy} onClick={() => change.mutate({ confirm: suggestions.map((t) => t.id) })} className="cursor-pointer border-0 bg-transparent p-0" style={{ ...smallButton, color: "inherit" }}>
+              Confirm all
+            </button>
+            <button type="button" disabled={busy} onClick={() => change.mutate({ reject: suggestions.map((t) => t.id) })} className="cursor-pointer border-0 bg-transparent p-0" style={smallButton}>
+              Dismiss all
+            </button>
+          </div>
+          {suggestions.map((t) => (
+            <div key={t.id} className="flex items-start gap-2">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex flex-wrap items-center gap-1">
+                  <TopicPill topic={t} />
+                  {t.confidence !== null && <span style={{ fontSize: 12.5, fontWeight: 700, color: "var(--plainMuted)" }}>{Math.round(t.confidence * 100)}%</span>}
+                </span>
+                {t.reason && <span style={{ fontSize: 13.5, fontWeight: 500, color: "var(--plainMuted)" }}>{t.reason}</span>}
+              </div>
+              {iconButton(`Confirm ${t.title}`, () => change.mutate({ confirm: [t.id] }), <Check size={13} weight="bold" aria-hidden="true" />, "var(--mint)")}
+              {iconButton(`Reject ${t.title}`, () => change.mutate({ reject: [t.id] }), <X size={13} weight="bold" aria-hidden="true" />)}
+            </div>
+          ))}
+          {suggestions.some((t) => t.exercise) && <span style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.4 }}>{exerciseNote}</span>}
+        </div>
+      )}
+
+      <div className="flex flex-col gap-1">
+        <span style={{ fontSize: 14, fontWeight: 700, color: "var(--plainMuted)" }}>Covers your topics</span>
+        {topics.length === 0 && !picking && (
+          <span style={{ fontSize: 14.5, fontWeight: 500, color: "var(--plainMuted)" }}>
+            {aiMatch ? "None yet. Write what you studied and match it, or add a topic." : "None yet. Add the topics it covers."}
+          </span>
+        )}
+        <div className="flex flex-wrap items-center gap-1">
+          {topics.map((t) => (
+            <span key={t.id} className="inline-flex items-center gap-0.5">
+              <TopicPill topic={t} suffix={t.exercise && !passedTopic(t) ? " · exercise" : undefined} />
+              <button
+                type="button"
+                aria-label={`Remove ${t.title}`}
+                title="Remove"
+                disabled={busy}
+                onClick={() => change.mutate({ remove: [t.id] })}
+                className="flex cursor-pointer items-center border-0 bg-transparent p-0.5"
+                style={{ color: "var(--plainMuted)" }}
+              >
+                <X size={12} weight="bold" aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+          {!picking && (
+            <button type="button" onClick={() => setPicking(true)} className="flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0" style={smallButton}>
+              <Plus size={12} weight="bold" aria-hidden="true" />
+              Add topic
+            </button>
+          )}
+        </div>
+        {topics.some((t) => t.exercise && !passedTopic(t)) && suggestions.length === 0 && <span style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.4 }}>{exerciseNote}</span>}
+        {picking && (
+          <TopicPicker
+            exclude={new Set([...topics, ...suggestions].map((t) => t.id))}
+            busy={busy}
+            onPick={(id) => change.mutate({ add: [id] }, { onSuccess: () => setPicking(false) })}
+            onClose={() => setPicking(false)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** "+ Add topic": search your syllabus by title or theme and pick one. Works without Claude. */
+function TopicPicker({ exclude, busy, onPick, onClose }: { exclude: Set<string>; busy: boolean; onPick: (id: string) => void; onClose: () => void }) {
+  const [q, setQ] = useState("");
+  const { data, isLoading } = useQuery({ queryKey: ["learning", "syllabus"], queryFn: api.learningSyllabus });
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = words.length
+    ? (data?.items ?? [])
+        .filter((i) => !exclude.has(i.id))
+        .filter((i) => {
+          const text = `${i.title} ${i.theme ?? ""} ${i.level}`.toLowerCase();
+          return words.every((w) => text.includes(w));
+        })
+        .slice(0, 8)
+    : [];
+  return (
+    <div className="flex flex-col gap-1.5" style={{ marginTop: 2 }}>
+      <div className="flex gap-1.5">
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.stopPropagation();
+            onClose();
+          }}
+          autoFocus
+          placeholder="Search your syllabus: Dativ, Perfekt, Wohnen…"
+          aria-label="Search syllabus topics"
+          style={{ ...field, height: 38, fontSize: 15, flex: 1, width: "auto" }}
+        />
+        <PillButton height={34} variant="secondary" onClick={onClose}>
+          Cancel
+        </PillButton>
+      </div>
+      {isLoading && <span style={{ fontSize: 14, color: "var(--plainMuted)" }}>Loading topics…</span>}
+      {words.length > 0 && !isLoading && hits.length === 0 && <span style={{ fontSize: 14, color: "var(--plainMuted)" }}>No topic matches that.</span>}
+      {hits.map((i) => (
+        <button
+          key={i.id}
+          type="button"
+          disabled={busy}
+          onClick={() => onPick(i.id)}
+          className="flex cursor-pointer items-center gap-2 text-left"
+          style={{ padding: "8px 10px", borderRadius: 10, border: "2px solid var(--line)", background: "var(--plain)", color: "var(--plainText)", fontSize: 14.5, fontWeight: 600 }}
+        >
+          <span className="min-w-0 flex-1">
+            {i.title}
+            {i.theme && <span style={{ color: "var(--plainMuted)", fontWeight: 500 }}> · {i.theme}</span>}
+          </span>
+          <span style={{ fontSize: 12.5, fontWeight: 700 }}>{i.level.toUpperCase()}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** "+ Add chapter / video" at the end of the list: for sources you log as you go (a video series, a podcast, a book
+ * without a contents page). */
+function AddUnit({ source }: { source: StudySource }) {
+  const refresh = useSourceRefresh();
+  const [title, setTitle] = useState<string | null>(null);
+  const one = singular(source.unitLabel);
+  const add = useMutation({
+    mutationFn: (t: string) => api.addSourceUnit(source.id, { title: t.trim() }),
+    onSuccess: () => {
+      setTitle(null);
+      toast.success(`${one[0]!.toUpperCase() + one.slice(1)} added — open it to note what you studied`);
+      refresh();
+    },
+    onError,
+  });
+  if (title === null) {
+    return (
+      <PillButton height={36} variant="dashed" className="self-start" icon={<Plus size={14} weight="bold" aria-hidden="true" />} onClick={() => setTitle("")}>
+        Add {one}
+      </PillButton>
+    );
+  }
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      <input
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && title.trim()) add.mutate(title);
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            setTitle(null);
+          }
+        }}
+        autoFocus
+        maxLength={200}
+        placeholder={`${one[0]!.toUpperCase() + one.slice(1)} title, e.g. "Folge 12: Beim Arzt"`}
+        aria-label={`New ${one} title`}
+        style={{ ...field, height: 36, fontSize: 14, flex: "1 1 180px", width: "auto" }}
+      />
+      <PillButton height={36} disabled={!title.trim() || add.isPending} onClick={() => add.mutate(title)}>
+        Add
+      </PillButton>
+      <PillButton height={36} variant="secondary" onClick={() => setTitle(null)}>
+        Cancel
+      </PillButton>
     </div>
   );
 }

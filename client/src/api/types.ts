@@ -452,6 +452,8 @@ export interface StudySourceUnit {
   vocabCount: number | null;
   teaches: LessonTeaches;
   completedAt: string | null;
+  /** Last "Match to syllabus" run on this lesson's note (Claude), or null. */
+  matchedAt: string | null;
 }
 
 /** A syllabus topic a source lesson covers (server: services/learning/source-topics.ts). */
@@ -461,6 +463,14 @@ export interface TeachesTopic {
   level: CefrLevel;
   theme: string | null;
   masteryState: string;
+  /** Has an exercise: confirming it puts it on the ticket instead of completing it. */
+  exercise: boolean;
+}
+
+/** A topic Claude suggested for a lesson, awaiting the user's review (server: services/learning/syllabus-ai-match.ts). */
+export interface TopicSuggestion extends TeachesTopic {
+  confidence: number | null;
+  reason: string | null;
 }
 
 /** What a lesson teaches, its grammar points matched to the user's topics (server: services/learning/topic-match.ts). */
@@ -468,7 +478,9 @@ export interface LessonTeaches {
   grammar: { point: string; topicIds: string[] }[];
   culture: string[];
   vocabCount: number | null;
+  /** Tag-matched plus confirmed topics, minus removed ones. */
   topics: TeachesTopic[];
+  suggestions: TopicSuggestion[];
 }
 
 /** A source's place on Today's ticket: one lesson per study day (server: services/learning/source-lessons.ts). */

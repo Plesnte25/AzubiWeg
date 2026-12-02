@@ -318,7 +318,8 @@ export const api = {
   }) => request<{ item: SyllabusItem }>("/api/learning/syllabus/item", { method: "POST", body: JSON.stringify(data) }),
   deleteSyllabusItem: (id: string) => request<void>(`/api/learning/syllabus/${id}`, { method: "DELETE" }),
 
-  learningSources: () => request<{ sources: StudySource[] }>("/api/learning/sources"),
+  /** aiMatch: "Match to syllabus" (Claude) is set up on the server. */
+  learningSources: () => request<{ sources: StudySource[]; aiMatch: boolean }>("/api/learning/sources"),
   addStudySource: (data: {
     type: StudySourceType;
     title: string;
@@ -357,6 +358,24 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ notes }),
     }),
+  updateUnitTitle: (sourceId: string, unitId: string, title: string) =>
+    request<{ source: StudySource }>(`/api/learning/sources/${sourceId}/units/${unitId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+  addSourceUnit: (sourceId: string, data: { title: string; notes?: string | null }) =>
+    request<{ source: StudySource }>(`/api/learning/sources/${sourceId}/units`, { method: "POST", body: JSON.stringify(data) }),
+  /** Saves the note and asks Claude which syllabus topics it covers; returns suggestions to review. */
+  matchUnitTopics: (sourceId: string, unitId: string, notes: string | null) =>
+    request<{ source: StudySource; found: number }>(`/api/learning/sources/${sourceId}/units/${unitId}/match`, {
+      method: "POST",
+      body: JSON.stringify({ notes }),
+    }),
+  updateUnitTopics: (sourceId: string, unitId: string, change: Partial<{ confirm: string[]; reject: string[]; add: string[]; remove: string[] }>) =>
+    request<{ source: StudySource }>(`/api/learning/sources/${sourceId}/units/${unitId}/topics`, {
+      method: "PATCH",
+      body: JSON.stringify(change),
+    }),
   updateStudySource: (
     id: string,
     data: Partial<{
@@ -380,6 +399,8 @@ export const api = {
       // look the source up again and fill only what's still empty (provider, cover, unit count)
       refetchDetails: boolean;
       isbn: string | null;
+      // a counter-only source becomes a list of units (ticks kept), so each can hold what you studied
+      listUnits: true;
       // Today's ticket takes the next lesson every study day
       dailyLesson: boolean;
       // minutes a lesson is budgeted at; null = the type's default

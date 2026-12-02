@@ -14,6 +14,12 @@ describe("queueOrder", () => {
     expect(queueOrder([s("s1", 60), g("g1", 3)]).map((t) => t.id)).toEqual(["g1", "s1"]);
     expect(queueOrder([])).toEqual([]);
   });
+
+  it("puts topics studied in a source first, without them standing in for their line's next topic", () => {
+    const studied = { ...g("g5", 5), studied: true };
+    expect(queueOrder([g("g1", 1), v("v1", 2), studied]).map((t) => t.id)).toEqual(["g5", "g1", "v1"]);
+    expect(planTicket({ open: [g("g1", 1), studied], plannedMinutes: 0, goalMinutes: 10, restDay: false, hasTopicToday: false }).autoTake).toEqual(["g5"]);
+  });
 });
 
 describe("planTicket", () => {

@@ -15,9 +15,9 @@ const pill: CSSProperties = {
   padding: "2px 8px",
   border: "2px solid var(--line)",
   borderRadius: 999,
-  fontSize: 12,
+  fontSize: 13,
   fontWeight: 700,
-  lineHeight: 1.3,
+  lineHeight: 1.35,
 };
 
 const passed = (t: TeachesTopic) => t.masteryState === "passed" || t.masteryState === "mastered";
@@ -53,7 +53,7 @@ export function TeachesSummary({ teaches, full = false }: { teaches: LessonTeach
   if (topics.length === 0 && grammar.length === 0 && culture.length === 0 && !vocabCount) return null;
   const label: CSSProperties = { fontSize: 12, fontWeight: 700, color: "var(--plainMuted)" };
   return (
-    <div className="flex flex-col gap-1.5" style={{ fontSize: 13 }}>
+    <div className="flex flex-col gap-1.5" style={{ fontSize: 14.5, lineHeight: 1.45 }}>
       {topics.length > 0 && (
         <div className="flex flex-col gap-1">
           <span style={label}>Covers your topics</span>
