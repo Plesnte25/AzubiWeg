@@ -318,8 +318,8 @@ export const api = {
   }) => request<{ item: SyllabusItem }>("/api/learning/syllabus/item", { method: "POST", body: JSON.stringify(data) }),
   deleteSyllabusItem: (id: string) => request<void>(`/api/learning/syllabus/${id}`, { method: "DELETE" }),
 
-  /** aiMatch: "Match to syllabus" (Claude) is set up on the server. */
-  learningSources: () => request<{ sources: StudySource[]; aiMatch: boolean }>("/api/learning/sources"),
+  /** aiMatch: Claude matching is set up on the server; aiMatchIssue: why it isn't working right now (e.g. no credit). */
+  learningSources: () => request<{ sources: StudySource[]; aiMatch: boolean; aiMatchIssue: string | null }>("/api/learning/sources"),
   addStudySource: (data: {
     type: StudySourceType;
     title: string;
@@ -331,6 +331,7 @@ export const api = {
     unitLabel?: StudySourceUnitLabel;
     notes?: string | null;
     autoFetch?: boolean;
+    /** A station chosen by hand; null/omitted = automatic (Claude picks, then the lessons' topics decide). */
     stationKey?: string | null;
     /** Books: an ISBN typed in "Link or ISBN" (a book link goes in url). */
     isbn?: string | null;
@@ -367,7 +368,7 @@ export const api = {
     request<{ source: StudySource }>(`/api/learning/sources/${sourceId}/units`, { method: "POST", body: JSON.stringify(data) }),
   /** Saves the note and asks Claude which syllabus topics it covers; returns suggestions to review. */
   matchUnitTopics: (sourceId: string, unitId: string, notes: string | null) =>
-    request<{ source: StudySource; found: number }>(`/api/learning/sources/${sourceId}/units/${unitId}/match`, {
+    request<{ source: StudySource; found: number; linked: number }>(`/api/learning/sources/${sourceId}/units/${unitId}/match`, {
       method: "POST",
       body: JSON.stringify({ notes }),
     }),
@@ -391,7 +392,9 @@ export const api = {
       // set via the two-step flow: upload (kind: "source_cover") then PATCH
       // with the new file's id; null clears the cover
       coverFileId: string | null;
+      // choosing a station pins it; stationAuto hands it back to the lessons' topics
       stationKey: string | null;
+      stationAuto: true;
       // re-fetch the default cover from the link (YouTube thumbnail / og:image)
       refetchCover: boolean;
       // a pasted table of contents replaces the unit titles (one per line)

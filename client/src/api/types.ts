@@ -452,7 +452,7 @@ export interface StudySourceUnit {
   vocabCount: number | null;
   teaches: LessonTeaches;
   completedAt: string | null;
-  /** Last "Match to syllabus" run on this lesson's note (Claude), or null. */
+  /** When Claude last matched this lesson to the syllabus; null = not since its note changed (it runs once it's done). */
   matchedAt: string | null;
 }
 
@@ -478,8 +478,8 @@ export interface LessonTeaches {
   grammar: { point: string; topicIds: string[] }[];
   culture: string[];
   vocabCount: number | null;
-  /** Tag-matched plus confirmed topics, minus removed ones. */
-  topics: TeachesTopic[];
+  /** Tag-matched plus confirmed topics, minus removed ones. byClaude: Claude linked it on its own (a sure match). */
+  topics: (TeachesTopic & { byClaude?: boolean })[];
   suggestions: TopicSuggestion[];
 }
 
@@ -513,8 +513,12 @@ export interface StudySource {
   // always wins for display over coverImageUrl's auto-fetched thumbnail
   coverFileId: string | null;
   coverImageUrl: string | null;
-  /** Plan journey station this source fuels ("level:theme"), or null. */
+  /** Plan journey station this source fuels ("level:theme"), or null: the effective one (server: source-station.ts). */
   stationKey: string | null;
+  /** The user chose the station by hand; false = it follows the lessons' topics (Claude's pick until there are any). */
+  stationPinned: boolean;
+  /** stationKey comes from the lessons' topics (not pinned, not the stored pick). */
+  stationFromTopics: boolean;
   /** Today's ticket takes its next lesson every study day. */
   dailyLesson: boolean;
   /** Minutes a lesson is budgeted at; null = the type's default (plan.minutesPerUnit is the effective value). */

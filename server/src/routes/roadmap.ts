@@ -20,6 +20,7 @@ import { currentByLine, forecastDates, loadQueue, topicTaskData } from "../servi
 import { carriesOver, planTicket, queueOrder } from "../services/learning/ticket.js";
 import { EXTRAS } from "../services/learning/extras.js";
 import { lessonSkill, lessonTitle, planSourceLessons, unitMinutes } from "../services/learning/source-lessons.js";
+import { autoMatchUnit } from "../services/learning/auto-match.js";
 import { fillMissingCourseTopics, teachesFor } from "../services/learning/source-topics.js";
 import { dayFor, dayOffsetOf, lockUser, nextSortOrder } from "../services/learning/days.js";
 
@@ -634,6 +635,8 @@ roadmapRouter.patch("/tasks/:id", async (req, res) => {
       include: { files: true, syllabusItem: { select: { level: true, theme: true, description: true } } },
     });
   });
+  // a lesson ticked on the ticket is matched to the syllabus like one ticked in the Library (auto-match.ts)
+  if (parsed.data.completed === true && existing.studySourceUnitId) autoMatchUnit(req.userId, existing.studySourceUnitId);
   res.json({ task });
 });
 

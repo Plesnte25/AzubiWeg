@@ -3,6 +3,7 @@ import { prisma } from "../../db.js";
 import { extractCourseId, fetchCourse } from "./nicosweg.js";
 import { defaultUnitMinutes, scheduleLessons, unitMinutes } from "./source-lessons.js";
 import { type LessonTeaches, type MatchableTopic, lessonTeaches } from "./topic-match.js";
+import { autoStationKey, effectiveStation } from "./source-station.js";
 import { teachesTopicIds } from "./unit-topics.js";
 
 /** The user's syllabus topics, in the shape topic-match.ts needs, with what the client shows for a match. */
@@ -32,7 +33,8 @@ export interface TeachesTopicView {
 }
 
 export interface TeachesView extends Omit<LessonTeaches, "topicIds"> {
-  topics: TeachesTopicView[];
+  /** byClaude: linked by Claude on its own (a sure match, auto-match.ts), so the Library can mark it and offer undo. */
+  topics: (TeachesTopicView & { byClaude: boolean })[];
   /** Claude's suggestions awaiting the user's review (syllabus-ai-match.ts), most certain first. */
   suggestions: (TeachesTopicView & { confidence: number | null; reason: string | null })[];
 }
@@ -52,9 +54,10 @@ export function teachesView(unit: TeachesUnit, topics: LoadedTopic[], level: str
   const byId = new Map(topics.map((t) => [t.id, t]));
   const shown = teachesTopicIds(topicIds, links);
   const shownSet = new Set(shown);
+  const byClaude = new Set(links.filter((l) => l.status === "confirmed" && l.origin === "ai").map((l) => l.syllabusItemId));
   return {
     ...rest,
-    topics: shown.flatMap((id) => (byId.has(id) ? [topicView(byId.get(id)!)] : [])),
+    topics: shown.flatMap((id) => (byId.has(id) ? [{ ...topicView(byId.get(id)!), byClaude: byClaude.has(id) }] : [])),
     suggestions: links
       .filter((l) => l.status === "suggested" && byId.has(l.syllabusItemId) && !shownSet.has(l.syllabusItemId))
       .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))
@@ -116,6 +119,8 @@ type SourceRow = {
   minutesPerUnit: number | null;
   dailyLesson: boolean;
   level: string | null;
+  stationKey: string | null;
+  stationPinned: boolean;
   units: { id: string; position: number; completedAt: Date | null; grammarPoints: string[]; culturePoints: string[]; vocabCount: number | null; topicLinks?: UnitLink[] }[];
 };
 
@@ -134,7 +139,8 @@ export interface SourcePlanView {
 
 /**
  * What the Library shows for each source on top of its row: per-lesson `teaches` (grammar, culture, vocab and the
- * matched topics) and the `plan` (when each remaining lesson comes up, the finish date, topics covered so far).
+ * matched topics), the `plan` (when each remaining lesson comes up, the finish date, topics covered so far), and the
+ * station it fuels: `stationKey` is the effective one (source-station.ts), not necessarily the stored column.
  */
 export async function sourceViews<S extends SourceRow & { completedUnits: number; totalUnits: number | null }>(
   userId: string,
@@ -151,6 +157,7 @@ export async function sourceViews<S extends SourceRow & { completedUnits: number
       select: { completedAt: true, droppedAt: true, studySourceUnit: { select: { sourceId: true } } },
     }),
   ]);
+  const order = new Map(topics.map((t, i) => [t.id, i]));
   const doneToday = new Set(todayTasks.filter((t) => t.completedAt || t.droppedAt).map((t) => t.studySourceUnit!.sourceId));
   return sources.map((s) => {
     const units = [...s.units].sort((a, b) => a.position - b.position);
@@ -172,6 +179,7 @@ export async function sourceViews<S extends SourceRow & { completedUnits: number
       finishDate: remaining.length && s.dailyLesson ? dates[remaining[remaining.length - 1]!.id]! : null,
       covered: [...coveredCount].map(([id, lessons]) => ({ ...topicView(byId.get(id)!), lessons })),
     };
-    return { ...s, units: views, plan, percent: percent(s.completedUnits, s.totalUnits) };
+    const station = effectiveStation(s, autoStationKey(views.flatMap((v) => v.teaches.topics), order));
+    return { ...s, ...station, units: views, plan, percent: percent(s.completedUnits, s.totalUnits) };
   });
 }

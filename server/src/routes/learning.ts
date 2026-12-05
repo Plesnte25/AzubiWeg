@@ -6,8 +6,9 @@ import { prisma } from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
 import { localDateKey } from "../services/learning/activity.js";
 import { setSyllabusItemCompletion } from "../services/learning/completion-sync.js";
-import { fillMissingCourseTopics, loadTopics, sourceViews } from "../services/learning/source-topics.js";
-import { AiMatchError, aiMatchAvailable, candidatesFor, runAiMatch, takeMatchQuota } from "../services/learning/syllabus-ai-match.js";
+import { autoMatchUnit, autoPickStation, matchUnit } from "../services/learning/auto-match.js";
+import { fillMissingCourseTopics, sourceViews } from "../services/learning/source-topics.js";
+import { AiMatchError, aiMatchAvailable, aiMatchIssue, takeMatchQuota } from "../services/learning/syllabus-ai-match.js";
 import { changeUnitTopics, syncUnitLinks } from "../services/learning/unit-topics.js";
 import { buildSession } from "../services/learning/engine.js";
 import { MINUTES_PER_ITEM, computeGoalFeasibility, computeRoutePace } from "../services/learning/pace.js";
@@ -474,8 +475,9 @@ learningRouter.get("/sources", async (req, res) => {
     orderBy: { createdAt: "asc" },
   });
   void fillMissingCourseTopics(req.userId).catch(() => {});
-  // aiMatch: whether "Match to syllabus" (Claude) is set up on this server — the Library hides it otherwise
-  res.json({ sources: await sourceViews(req.userId, sources, todayLocal(), sourcePercent), aiMatch: aiMatchAvailable() });
+  // aiMatch: whether Claude matching is set up on this server; aiMatchIssue: why it isn't working right now (no credit,
+  // a rejected key), for the Library to say so instead of failing quietly
+  res.json({ sources: await sourceViews(req.userId, sources, todayLocal(), sourcePercent), aiMatch: aiMatchAvailable(), aiMatchIssue: aiMatchIssue() });
 });
 
 const STATION_KEY = z.string().refine(isStationKey, "Invalid station key (expected level:theme)");
@@ -495,7 +497,8 @@ const createSourceSchema = z.object({
   completedUnits: z.int().min(0).max(10000).optional(),
   unitLabel: UNIT_LABEL.default("lessons"),
   notes: z.string().max(1000).nullish(),
-  // Plan journey station this source fuels ("level:theme"); Add-source's "Fuel for station" picker
+  // Plan journey station this source fuels ("level:theme"), chosen in Add source; null = automatic (Claude picks from
+  // the title and chapters, then the lessons' topics take over — source-station.ts)
   stationKey: STATION_KEY.nullish(),
   // books: an ISBN typed in "Link or ISBN" (a pasted book link comes as url) — used for the lookup, not stored
   isbn: z.string().trim().max(20).nullish(),
@@ -561,6 +564,7 @@ learningRouter.post("/sources", async (req, res) => {
       level: rest.level ?? null,
       notes: rest.notes ?? null,
       stationKey: rest.stationKey ?? null,
+      stationPinned: !!rest.stationKey,
       totalUnits: total,
       completedUnits: completed,
       // DW course lessons arrive tagged; anything else has nothing to fetch later either
@@ -571,6 +575,7 @@ learningRouter.post("/sources", async (req, res) => {
   });
   // lesson descriptions come from each video's own page: one at a time, in the background (KNOWN_ISSUES #33)
   if (fetchOutcome === "playlist") void fillPlaylistDescriptions(source.id).catch(() => {});
+  if (!source.stationPinned) autoPickStation(req.userId, source.id);
   res.status(201).json({ source: await sourceView(req.userId, source), fetch: fetchOutcome });
 });
 
@@ -591,7 +596,9 @@ const patchSourceSchema = z.object({
   completedUnits: z.int().min(0).max(10000).optional(),
   unitLabel: UNIT_LABEL.optional(),
   notes: z.string().max(1000).nullish(),
+  // choosing a station pins it (stationPinned); stationAuto hands it back to the lessons' topics
   stationKey: STATION_KEY.nullish(),
+  stationAuto: z.literal(true).optional(),
   // set via a two-step flow: upload the image (kind: "source_cover",
   // studySourceId: this id) via the existing generic file-upload route,
   // then PATCH here with the new file's id. null clears the cover.
@@ -622,7 +629,11 @@ learningRouter.patch("/sources/:id", async (req, res) => {
   });
   if (!existing) return res.status(404).json({ error: "Study source not found" });
 
-  const { refetchCover, refetchDetails, isbn, contents, listUnits, ...data } = parsed.data;
+  const { refetchCover, refetchDetails, isbn, contents, listUnits, stationAuto, ...fields } = parsed.data;
+  const data = {
+    ...fields,
+    ...(stationAuto ? { stationPinned: false } : fields.stationKey !== undefined ? { stationPinned: true } : {}),
+  };
   const hasUnits = existing.units.length > 0;
   if (listUnits) {
     if (hasUnits) return res.status(400).json({ error: "This source already has a list" });
@@ -802,6 +813,8 @@ learningRouter.patch("/sources/:id/units/:unitId", async (req, res) => {
   if (!unit) return res.status(404).json({ error: "Lesson not found" });
 
   const turningDone = parsed.data.done === true && unit.completedAt === null;
+  // a changed note is matched again (auto-match.ts), now if the lesson is done, else once it is
+  const notesChanged = parsed.data.notes !== undefined && (parsed.data.notes?.trim() || null) !== unit.notes;
   const source = await prisma.$transaction(async (tx) => {
     await tx.studySourceUnit.update({
       where: { id: unit.id },
@@ -811,6 +824,7 @@ learningRouter.patch("/sources/:id/units/:unitId", async (req, res) => {
           : {}),
         ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
         ...(parsed.data.notes !== undefined ? { notes: parsed.data.notes?.trim() || null } : {}),
+        ...(notesChanged ? { matchedAt: null } : {}),
         ...(parsed.data.description !== undefined ? { description: parsed.data.description || null } : {}),
       },
     });
@@ -835,6 +849,7 @@ learningRouter.patch("/sources/:id/units/:unitId", async (req, res) => {
       include: SOURCE_INCLUDE,
     });
   });
+  if (turningDone || notesChanged) autoMatchUnit(req.userId, unit.id);
   res.json({ source: await sourceView(req.userId, source) });
 });
 
@@ -872,9 +887,8 @@ learningRouter.post("/sources/:id/units", async (req, res) => {
 const matchSchema = z.object({ notes: z.string().max(5000).nullish() });
 
 /**
- * "Match to syllabus": Claude reads the lesson's title, description and "What I studied" note and suggests the
- * syllabus topics it covers (syllabus-ai-match.ts). Suggestions only — nothing changes until the user confirms them
- * (PATCH …/topics). Replaces earlier unreviewed suggestions; confirmed and rejected topics are left alone.
+ * Match a lesson now (Claude, auto-match.ts matchUnit): what runs by itself when a lesson is done, on demand, e.g.
+ * "Try again" after Claude was unavailable. Sure matches are linked, the rest suggested.
  */
 learningRouter.post("/sources/:id/units/:unitId/match", async (req, res) => {
   const parsed = matchSchema.safeParse(req.body ?? {});
@@ -882,36 +896,19 @@ learningRouter.post("/sources/:id/units/:unitId/match", async (req, res) => {
   if (!aiMatchAvailable()) return res.status(503).json({ error: "Syllabus matching isn't set up on this server" });
   const unit = await prisma.studySourceUnit.findFirst({
     where: { id: req.params.unitId, source: { id: req.params.id, userId: req.userId } },
-    include: { source: { select: { title: true, level: true } }, topicLinks: true },
+    select: { id: true, sourceId: true },
   });
   if (!unit) return res.status(404).json({ error: "Lesson not found" });
-  const notes = parsed.data.notes !== undefined ? parsed.data.notes?.trim() || null : unit.notes;
-  if (!notes?.trim() && !unit.description?.trim()) {
-    return res.status(400).json({ error: "Write what you studied first" });
-  }
   if (!takeMatchQuota(req.userId)) return res.status(429).json({ error: "That's a lot of matching — try again in a while" });
-
-  const reviewed = new Set(unit.topicLinks.filter((l) => l.status !== "suggested").map((l) => l.syllabusItemId));
-  const candidates = candidatesFor(await loadTopics(req.userId), unit.source.level).filter((t) => !reviewed.has(t.id));
-  let suggestions;
+  let outcome;
   try {
-    suggestions = await runAiMatch({ sourceTitle: unit.source.title, title: unit.title, description: unit.description, notes }, candidates);
+    outcome = await matchUnit(req.userId, unit.id, parsed.data.notes);
   } catch (e) {
     if (e instanceof AiMatchError) return res.status(e.status).json({ error: e.message });
     throw e;
   }
-
-  const source = await prisma.$transaction(async (tx) => {
-    await tx.studySourceUnit.update({ where: { id: unit.id }, data: { notes, matchedAt: new Date() } });
-    await tx.sourceUnitTopic.deleteMany({ where: { unitId: unit.id, status: "suggested" } });
-    if (suggestions.length > 0) {
-      await tx.sourceUnitTopic.createMany({
-        data: suggestions.map((m) => ({ unitId: unit.id, syllabusItemId: m.id, status: "suggested" as const, origin: "ai" as const, confidence: m.confidence, reason: m.reason })),
-      });
-    }
-    return tx.studySource.findUniqueOrThrow({ where: { id: unit.sourceId }, include: SOURCE_INCLUDE });
-  });
-  res.json({ source: await sourceView(req.userId, source), found: suggestions.length });
+  const source = await prisma.studySource.findUniqueOrThrow({ where: { id: unit.sourceId }, include: SOURCE_INCLUDE });
+  res.json({ source: await sourceView(req.userId, source), found: outcome?.found ?? 0, linked: outcome?.linked ?? 0 });
 });
 
 const topicIds = z.array(z.string().min(1)).max(50).default([]);

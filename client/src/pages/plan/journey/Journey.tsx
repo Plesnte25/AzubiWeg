@@ -508,7 +508,7 @@ export default function Journey() {
       {modal?.k === "source" && sources.find((s) => s.id === modal.id) && (
         <SourceModal source={sources.find((s) => s.id === modal.id)!} stations={stations} pickable={pickable} onClose={() => setModal(null)} />
       )}
-      {modal?.k === "add" && <AddSourceModal stations={pickable} defaultStationKey={current?.key ?? null} onClose={() => setModal(null)} />}
+      {modal?.k === "add" && <AddSourceModal stations={pickable} onClose={() => setModal(null)} />}
       <DragOverlay dropAnimation={null}>
         {dragging && (
           <div

@@ -234,10 +234,17 @@ for `Phase ` before assuming a screen is unfinished or a stopgap is permanent.
   `taskEstimateMinutes(task)`, never by type. Completion is mirrored both ways (`setUnitCompletion`, and the unit
   PATCH updates linked tasks). What a lesson teaches is matched at read time (`topic-match.ts`, conservative:
   tune it against real DW tags, never loosen to "match more").
-- **Lesson → topic links** (`SourceUnitTopic`, `services/learning/unit-topics.ts`): what the user confirmed a lesson
-  covers (Claude suggestions via `syllabus-ai-match.ts`, or picked by hand). They apply only while the lesson is done,
-  through `syncUnitLinks` — call it wherever a unit's `completedAt` changes. Undo reverses only what the link recorded
-  (`completedByLink`, `learningByLink`, `takenTaskId`); never complete a topic with an exercise from a link.
+- **Lesson → topic links** (`SourceUnitTopic`, `services/learning/unit-topics.ts`): what a lesson covers, confirmed
+  by the user or linked by Claude on its own. Claude runs by itself when a lesson is ticked (`auto-match.ts`
+  `autoMatchUnit`, background, then `publish` to every tab): matches ≥ `AUTO_APPLY_CONFIDENCE` are confirmed with
+  origin `ai`, the rest stay suggestions. Call `autoMatchUnit` wherever a lesson can turn done. Links apply only while
+  the lesson is done, through `syncUnitLinks` — call it wherever a unit's `completedAt` changes. Undo reverses only
+  what the link recorded (`completedByLink`, `learningByLink`, `takenTaskId`); never complete a topic with an exercise
+  from a link.
+- **A source's station** (`source-station.ts`): unless `stationPinned`, it's the station most of its lessons' topics
+  belong to, computed at read time in `sourceViews`, so the API's `stationKey` is the effective one, not the column.
+  The stored key is only the fallback (Claude's pick on create). Anything new that groups sources by station must read
+  it from `sourceViews`, not from the row.
 - **Reviews are not ticket tasks.** Due flashcards and topic re-checks (`GET /today`'s `review`, `queues.topicReviews`)
   are optional: never rows on the ticket, never in `plannedMinutes`/the goal. They live on Plan's ticket-tile Review
   tab and Today's Review tile.

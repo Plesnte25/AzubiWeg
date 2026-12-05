@@ -540,6 +540,9 @@ model StudySource {
   coverImageUrl  String?
   // Plan journey station this source fuels, as "level:theme" (see services/learning/stations.ts); null = none
   stationKey     String?
+  // false = the station follows the topics its lessons cover (source-station.ts), stationKey being Claude's pick from
+  // the title until there are any; true = the user chose stationKey (or "No station") by hand
+  stationPinned  Boolean              @default(false)
   // Today's ticket takes this source's next lesson every study day (services/learning/source-lessons.ts); off for
   // reference material you dip into rather than work through
   dailyLesson    Boolean              @default(true)

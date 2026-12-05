@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowClockwise, ArrowSquareOut, Check, Image, MagnifyingGlass, Minus, PencilSimple, Plus, Sparkle, Trash, X } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowSquareOut, CaretDown, Check, Image, MagnifyingGlass, Minus, PencilSimple, Plus, Sparkle, Trash, Warning, X } from "@phosphor-icons/react";
 import { api, fetchFileBlobUrl, uploadFile } from "../../../api/client";
 import type { BookCandidate, CefrLevel, SourcePreview, StudySource, StudySourceType, StudySourceUnit, StudySourceUnitLabel, TeachesTopic } from "../../../api/types";
 import { Chip } from "../../../components/ui/Chip";
@@ -190,18 +190,33 @@ function topicsByLevel(source: StudySource) {
   return LEVELS.map((level) => ({ level, topics: [...byId.values()].filter((t) => t.level === level) })).filter((g) => g.topics.length > 0);
 }
 
+/** "Station 18 · Health (basics)", or the key's level when the station isn't on the current journey. */
+function stationName(key: string, stations: Station[]): string {
+  const s = stations.find((x) => x.key === key);
+  return s ? `Station ${s.index} · ${s.theme}` : `${key.split(":")[0]!.toUpperCase()} · ${key.slice(key.indexOf(":") + 1)}`;
+}
+
+/** Where the station came from, in a few words. */
+function stationOrigin(source: StudySource): string {
+  if (source.stationPinned) return "chosen by you";
+  if (source.stationFromTopics) return "from its lessons' topics";
+  return "Claude's pick from its title";
+}
+
 /**
- * A source, in three tabs so nothing needs a long scroll: Overview (what it is, your progress, an introduction, and
- * what it covers per CEFR level), Lessons (the chapter / video list with what you studied in each) and Settings
- * (ticket, station, cover, chapters). "Edit details" renames it and sets author, level and the introduction.
+ * A source, in three tabs so nothing needs a long scroll: Overview (what it is, your progress and what's next, an
+ * introduction, and what it covers), Lessons (one tidy list; a lesson opens to what you studied and its topics) and
+ * Settings (ticket, station, chapters, cover). Claude links each lesson's topics once it's ticked (server:
+ * auto-match.ts); when it can't, the Lessons tab says why.
  */
 export function SourceModal({ source, stations, pickable, onClose }: { source: StudySource; stations: Station[]; pickable: Station[]; onClose: () => void }) {
   const refresh = useSourceRefresh();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [tab, setTab] = useState<SourceTab>("overview");
-  // same query Journey already holds: whether "Match to syllabus" (Claude) is set up on the server
+  // same query Journey already holds: whether Claude matching is set up on the server, and what's stopping it
   const { data: sourcesData } = useQuery({ queryKey: ["learning", "sources"], queryFn: api.learningSources });
   const aiMatch = !!sourcesData?.aiMatch;
+  const aiIssue = aiMatch ? (sourcesData?.aiMatchIssue ?? null) : null;
   const k = sourceKind(source.type);
   const unit = useMutation({ mutationFn: (v: { id: string; done: boolean }) => api.toggleSourceUnit(source.id, v.id, v.done), onSuccess: refresh, onError });
   const del = useMutation({
@@ -215,6 +230,18 @@ export function SourceModal({ source, stations, pickable, onClose }: { source: S
   });
   const lessonsWord = source.unitLabel[0]!.toUpperCase() + source.unitLabel.slice(1);
   const toReview = source.units.reduce((n, u) => n + u.teaches.suggestions.length, 0);
+  // finished but never matched: ticked before matching ran by itself, or while Claude was unavailable
+  const unmatched = source.units.filter((u) => u.completedAt && !u.matchedAt);
+  const matchAll = useMutation({
+    mutationFn: async () => {
+      let linked = 0;
+      for (const u of unmatched) linked += (await api.matchUnitTopics(source.id, u.id, u.notes)).linked;
+      return linked;
+    },
+    onSuccess: (linked) => toast.success(linked ? `Claude linked ${linked} topic${linked === 1 ? "" : "s"}` : "Matched — nothing Claude was sure about"),
+    onError,
+    onSettled: refresh,
+  });
 
   return (
     <Modal
@@ -252,22 +279,45 @@ export function SourceModal({ source, stations, pickable, onClose }: { source: S
           ]}
         />
       </div>
-      {tab === "overview" && <SourceOverview source={source} onLessons={() => setTab("lessons")} />}
+      {tab === "overview" && <SourceOverview source={source} stations={stations} onLessons={() => setTab("lessons")} />}
       {tab === "lessons" && (
         <div className="flex shrink-0 flex-col gap-2">
+          {aiIssue && (
+            <div className="flex items-start gap-2" style={{ ...section, padding: "10px 12px", background: "var(--plain2)" }} role="status">
+              <Warning size={16} weight="fill" aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+              <span className="flex flex-col items-start gap-1" style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.4 }}>
+                {aiIssue}. You can still add topics by hand.
+                {unmatched.length > 0 && (
+                  <button type="button" disabled={matchAll.isPending} onClick={() => matchAll.mutate()} className="cursor-pointer border-0 bg-transparent p-0" style={{ ...smallButton, color: "inherit", textDecoration: "underline" }}>
+                    {matchAll.isPending ? "Trying…" : "Try again"}
+                  </button>
+                )}
+              </span>
+            </div>
+          )}
+          {aiMatch && !aiIssue && unmatched.length > 1 && (
+            <PillButton height={38} variant="secondary" className="self-start" icon={<Sparkle size={14} weight="fill" aria-hidden="true" />} disabled={matchAll.isPending} onClick={() => matchAll.mutate()}>
+              {matchAll.isPending ? "Matching…" : `Match ${unmatched.length} finished ${source.unitLabel} with Claude`}
+            </PillButton>
+          )}
           {source.units.length === 0 && source.completedUnits > 0 && <ListUnits source={source} />}
-          {source.units.map((u) => (
-            <UnitRow
-              key={u.id}
-              sourceId={source.id}
-              unit={u}
-              unitLabel={source.unitLabel}
-              aiMatch={aiMatch}
-              date={source.plan.dates[u.id] ?? null}
-              next={source.plan.nextUnitId === u.id}
-              onToggle={(done) => unit.mutate({ id: u.id, done })}
-            />
-          ))}
+          {source.units.length > 0 && (
+            <div className="flex flex-col" style={{ ...section, padding: 0, overflow: "hidden" }}>
+              {source.units.map((u, i) => (
+                <UnitRow
+                  key={u.id}
+                  sourceId={source.id}
+                  unit={u}
+                  unitLabel={source.unitLabel}
+                  aiMatch={aiMatch && !aiIssue}
+                  first={i === 0}
+                  date={source.plan.dates[u.id] ?? null}
+                  next={source.plan.nextUnitId === u.id}
+                  onToggle={(done) => unit.mutate({ id: u.id, done })}
+                />
+              ))}
+            </div>
+          )}
           {(source.units.length > 0 || source.completedUnits === 0) && <AddUnit source={source} />}
         </div>
       )}
@@ -304,8 +354,8 @@ function ListUnits({ source }: { source: StudySource }) {
 const section: CSSProperties = { border: "2.5px solid var(--line)", borderRadius: 16, background: "var(--plain)", color: "var(--plainText)", padding: 14 };
 const sectionTitle: CSSProperties = { fontSize: 13, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase" };
 
-/** Overview: header card with progress, the introduction, what it covers per CEFR level, and what's next. */
-function SourceOverview({ source, onLessons }: { source: StudySource; onLessons: () => void }) {
+/** Overview: one header card (what it is, progress, what's next), the introduction, and what it covers. */
+function SourceOverview({ source, stations, onLessons }: { source: StudySource; stations: Station[]; onLessons: () => void }) {
   const refresh = useSourceRefresh();
   const [editing, setEditing] = useState(false);
   const p = sourceProgress(source);
@@ -317,6 +367,7 @@ function SourceOverview({ source, onLessons }: { source: StudySource; onLessons:
   const toReview = source.units.reduce((n, u) => n + u.teaches.suggestions.length, 0);
   const next = source.units.find((u) => u.id === source.plan.nextUnitId) ?? null;
   const nextDate = next ? source.plan.dates[next.id] : undefined;
+  const link: CSSProperties = { font: "inherit", color: "inherit", fontWeight: 700, textDecoration: "underline" };
 
   if (editing) return <SourceDetailsForm source={source} onDone={() => setEditing(false)} />;
 
@@ -340,74 +391,91 @@ function SourceOverview({ source, onLessons }: { source: StudySource; onLessons:
           {!cover && <Icon size={30} weight="fill" aria-hidden="true" />}
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          {/* the title is the window's own heading; the card adds who made it, the level and your progress */}
+          {/* the title is the window's own heading; the card adds who made it, the level, progress and what's next */}
           <span className="flex min-w-0 flex-wrap items-center gap-1.5" style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.4 }}>
-              <span style={{ textTransform: "capitalize" }}>{k}</span>
-              {source.provider ? <span>· {source.provider}</span> : <span style={{ color: "var(--plainMuted)" }}>· no author yet</span>}
-              {source.level && (
-                <span style={{ padding: "1px 8px", borderRadius: 999, border: "2px solid var(--line)", background: "var(--lemon)", color: "var(--onTile)", fontSize: 12.5, fontWeight: 700 }}>
-                  {source.level.toUpperCase()}
-                </span>
-              )}
-          </span>
-          <div className="mt-auto flex flex-col gap-1.5">
-            <div className="flex items-center justify-between" style={{ fontSize: 15, fontWeight: 700 }}>
-              <span>{p.label}</span>
-              {p.total ? <span>{p.pct}%</span> : null}
-            </div>
-            <ProgressBar value={p.total ? p.pct : 0} label={`${source.title} progress`} track="var(--plain2)" />
-            {source.units.length === 0 && (
-              <div className="flex gap-1.5">
-                <PillButton height={34} variant="secondary" icon={<Minus size={13} weight="bold" aria-hidden="true" />} disabled={log.isPending || p.done <= 0} onClick={() => log.mutate(-1)}>
-                  1
-                </PillButton>
-                <PillButton height={34} icon={<Plus size={13} weight="bold" aria-hidden="true" />} disabled={log.isPending || (p.total !== null && p.done >= p.total)} onClick={() => log.mutate(1)}>
-                  1 {singular(source.unitLabel)}
-                </PillButton>
-              </div>
+            <span style={{ textTransform: "capitalize" }}>{k}</span>
+            {source.provider ? <span>· {source.provider}</span> : <span style={{ color: "var(--plainMuted)" }}>· no author yet</span>}
+            {source.level && (
+              <span style={{ padding: "1px 8px", borderRadius: 999, border: "2px solid var(--line)", background: "var(--lemon)", color: "var(--onTile)", fontSize: 12.5, fontWeight: 700 }}>
+                {source.level.toUpperCase()}
+              </span>
             )}
-            <PillButton height={34} variant="secondary" className="self-start" icon={<PencilSimple size={14} weight="fill" aria-hidden="true" />} onClick={() => setEditing(true)}>
-              Edit details
-            </PillButton>
+            <button type="button" onClick={() => setEditing(true)} aria-label="Edit details" title="Edit details" className="ml-auto flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0" style={smallButton}>
+              <PencilSimple size={13} weight="fill" aria-hidden="true" />
+              Edit
+            </button>
+          </span>
+          <div className="flex items-center justify-between" style={{ fontSize: 15, fontWeight: 700 }}>
+            <span>{p.label}</span>
+            {p.total ? <span>{p.pct}%</span> : null}
           </div>
+          <ProgressBar value={p.total ? p.pct : 0} label={`${source.title} progress`} track="var(--plain2)" />
+          {source.units.length === 0 ? (
+            <div className="mt-1 flex gap-1.5">
+              <PillButton height={34} variant="secondary" icon={<Minus size={13} weight="bold" aria-hidden="true" />} disabled={log.isPending || p.done <= 0} onClick={() => log.mutate(-1)}>
+                1
+              </PillButton>
+              <PillButton height={34} icon={<Plus size={13} weight="bold" aria-hidden="true" />} disabled={log.isPending || (p.total !== null && p.done >= p.total)} onClick={() => log.mutate(1)}>
+                1 {singular(source.unitLabel)}
+              </PillButton>
+            </div>
+          ) : (
+            <span style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.4 }}>
+              {!next ? (
+                `Every ${singular(source.unitLabel)} is done.`
+              ) : (
+                <>
+                  <span style={{ color: "var(--plainMuted)" }}>Next: </span>
+                  {next.position + 1}. {next.title}
+                  {source.dailyLesson && nextDate ? ` · ${lessonDateLabel(nextDate)}` : ""}
+                  {source.dailyLesson && source.plan.finishDate && (
+                    <span style={{ color: "var(--plainMuted)" }}> · done by {lessonDateLabel(source.plan.finishDate)}</span>
+                  )}
+                </>
+              )}
+            </span>
+          )}
         </div>
       </div>
 
-      <div className="flex flex-col gap-1.5" style={section}>
-        <span style={sectionTitle}>About</span>
-        {source.notes ? (
-          <p className="m-0" style={{ fontSize: 15, fontWeight: 500, lineHeight: 1.5, whiteSpace: "pre-line" }}>
-            {source.notes}
-          </p>
-        ) : (
-          <button type="button" onClick={() => setEditing(true)} className="cursor-pointer self-start border-0 bg-transparent p-0 text-left" style={{ fontSize: 15, fontWeight: 600, color: "var(--plainMuted)" }}>
-            Add a short introduction: what this is and why you're using it.
-          </button>
-        )}
-        {source.url && (
-          <a href={source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 self-start" style={{ fontSize: 14, fontWeight: 700, color: "inherit" }}>
-            <ArrowSquareOut size={15} weight="bold" aria-hidden="true" />
-            Open the source
-          </a>
-        )}
-      </div>
+      {(source.notes || source.url) && (
+        <div className="flex flex-col gap-1.5" style={section}>
+          {source.notes && (
+            <p className="m-0" style={{ fontSize: 15, fontWeight: 500, lineHeight: 1.5, whiteSpace: "pre-line" }}>
+              {source.notes}
+            </p>
+          )}
+          {source.url && (
+            <a href={source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 self-start" style={{ fontSize: 14, fontWeight: 700, color: "inherit" }}>
+              <ArrowSquareOut size={15} weight="bold" aria-hidden="true" />
+              Open the source
+            </a>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-col gap-2.5" style={section}>
         <span style={sectionTitle}>What it covers</span>
+        {source.stationKey && (
+          <span style={{ fontSize: 14.5, fontWeight: 600 }}>
+            Fuels {stationName(source.stationKey, stations)}
+            <span style={{ color: "var(--plainMuted)" }}> · {stationOrigin(source)}</span>
+          </span>
+        )}
         {groups.length === 0 ? (
-          <span style={{ fontSize: 15, fontWeight: 500, color: "var(--plainMuted)" }}>
-            No syllabus topics yet.{" "}
-            <button type="button" onClick={onLessons} className="cursor-pointer border-0 bg-transparent p-0" style={{ font: "inherit", color: "inherit", fontWeight: 700, textDecoration: "underline" }}>
-              Open {source.unitLabel}
+          <span style={{ fontSize: 14.5, fontWeight: 500, color: "var(--plainMuted)", lineHeight: 1.45 }}>
+            No syllabus topics yet. Tick {source.unitLabel} as you finish them and Claude links the topics they teach, or{" "}
+            <button type="button" onClick={onLessons} className="cursor-pointer border-0 bg-transparent p-0" style={link}>
+              add them by hand
             </button>
-            , write what you studied in each, and match it to your syllabus.
+            .
           </span>
         ) : (
           groups.map((g) => {
             const done = g.topics.filter(passedTopic).length;
             return (
               <div key={g.level} className="flex flex-col gap-1.5">
-                <span style={{ fontSize: 15, fontWeight: 700 }}>
+                <span style={{ fontSize: 14.5, fontWeight: 700 }}>
                   {g.level.toUpperCase()} · {g.topics.length} topic{g.topics.length === 1 ? "" : "s"}
                   <span style={{ color: "var(--plainMuted)", fontWeight: 600 }}> · {done} done</span>
                 </span>
@@ -423,27 +491,10 @@ function SourceOverview({ source, onLessons }: { source: StudySource; onLessons:
         {toReview > 0 && (
           <button type="button" onClick={onLessons} className="inline-flex cursor-pointer items-center gap-1.5 self-start border-0 bg-transparent p-0" style={{ fontSize: 14, fontWeight: 700, color: "inherit" }}>
             <Sparkle size={14} weight="fill" aria-hidden="true" />
-            {toReview} suggested topic{toReview === 1 ? "" : "s"} to review in {source.unitLabel}
+            {toReview} more Claude isn't sure about: check them in {source.unitLabel}
           </button>
         )}
       </div>
-
-      {source.units.length > 0 && (
-        <div className="flex flex-col gap-1.5" style={section}>
-          <span style={sectionTitle}>Next up</span>
-          <span style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.4 }}>
-            {!next
-              ? `Every ${singular(source.unitLabel)} is done.`
-              : `${next.position + 1}. ${next.title}${source.dailyLesson && nextDate ? ` · ${lessonDateLabel(nextDate)}` : ""}`}
-          </span>
-          {next && source.dailyLesson && source.plan.finishDate && (
-            <span style={{ fontSize: 14, fontWeight: 500, color: "var(--plainMuted)" }}>One a study day on your ticket, finished by {lessonDateLabel(source.plan.finishDate)}.</span>
-          )}
-          <button type="button" onClick={onLessons} className="cursor-pointer self-start border-0 bg-transparent p-0" style={{ fontSize: 14, fontWeight: 700, color: "inherit", textDecoration: "underline" }}>
-            See all {source.unitLabel}
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -511,15 +562,18 @@ function SourceDetailsForm({ source, onDone }: { source: StudySource; onDone: ()
   );
 }
 
-/** Settings: the daily lesson on your ticket, the station it fuels, the cover, a book's chapters and a fresh lookup. */
+/** Settings: the daily lesson on your ticket, the station it fuels, and its chapters, cover and details. */
 function SourceSettings({ source, stations, pickable }: { source: StudySource; stations: Station[]; pickable: Station[] }) {
   const refresh = useSourceRefresh();
   const fileRef = useRef<HTMLInputElement>(null);
   const k = sourceKind(source.type);
+  const [choosing, setChoosing] = useState(false);
   const link = useMutation({
-    mutationFn: (stationKey: string | null) => api.updateStudySource(source.id, { stationKey }),
-    onSuccess: (_, key) => {
-      toast.success(key ? `Fuels ${stationLabel(key, stations)}` : "Unlinked from its station");
+    mutationFn: (v: { stationKey: string | null } | { stationAuto: true }) => api.updateStudySource(source.id, v),
+    onSuccess: (_, v) => {
+      if ("stationAuto" in v) toast.success("The station follows its topics again");
+      else toast.success(v.stationKey ? `Fuels ${stationLabel(v.stationKey, stations)}` : "Unlinked from its station");
+      setChoosing(false);
       refresh();
     },
     onError,
@@ -564,6 +618,12 @@ function SourceSettings({ source, stations, pickable }: { source: StudySource; s
     },
     onError,
   });
+  const auto = !source.stationPinned;
+  const autoNote = source.stationFromTopics
+    ? "the station most of its lessons' topics belong to. It moves as Claude links more."
+    : source.stationKey
+      ? `Claude's pick from its title and ${source.unitLabel}, until its ${source.unitLabel} have topics.`
+      : `none yet. It gets one once its ${source.unitLabel} have topics.`;
   return (
     <div className="flex shrink-0 flex-col gap-3">
       {source.units.length > 0 && (
@@ -573,25 +633,37 @@ function SourceSettings({ source, stations, pickable }: { source: StudySource; s
       )}
       <div className="flex flex-col gap-2" style={section}>
         <span style={sectionTitle}>Fuel for station</span>
+        <span style={{ fontSize: 15, fontWeight: 700 }}>
+          {source.stationKey ? stationName(source.stationKey, stations) : "No station"}
+          <span style={{ fontSize: 14, fontWeight: 600, color: "var(--plainMuted)" }}>
+            {" "}
+            · {auto ? `automatic: ${autoNote}` : "chosen by you."}
+          </span>
+        </span>
         <div className="flex flex-wrap gap-1.5">
-          {choices.map((s) => (
-            <Chip key={s.key} size="sm" selected={source.stationKey === s.key} onClick={() => link.mutate(s.key)}>
-              Station {s.index} · {s.theme}
-            </Chip>
-          ))}
-          <Chip size="sm" selected={!source.stationKey} onClick={() => link.mutate(null)}>
-            No station
+          <Chip size="sm" selected={auto} disabled={link.isPending} onClick={() => !auto && link.mutate({ stationAuto: true })}>
+            <Sparkle size={12} weight="fill" aria-hidden="true" /> Automatic
+          </Chip>
+          <Chip size="sm" selected={!auto || choosing} disabled={link.isPending} onClick={() => setChoosing((v) => !v)}>
+            Choose by hand
           </Chip>
         </div>
+        {(choosing || !auto) && (
+          <div className="flex flex-wrap gap-1.5" style={{ paddingTop: 4, borderTop: "2px dashed var(--line)" }}>
+            {choices.map((s) => (
+              <Chip key={s.key} size="sm" selected={!auto && source.stationKey === s.key} disabled={link.isPending} onClick={() => link.mutate({ stationKey: s.key })}>
+                Station {s.index} · {s.theme}
+              </Chip>
+            ))}
+            <Chip size="sm" selected={!auto && !source.stationKey} disabled={link.isPending} onClick={() => link.mutate({ stationKey: null })}>
+              No station
+            </Chip>
+          </div>
+        )}
       </div>
-      {k === "book" && (
-        <div className="flex flex-col gap-2" style={section}>
-          <span style={sectionTitle}>Chapters</span>
-          <BookChapters source={source} />
-        </div>
-      )}
       <div className="flex flex-col gap-2" style={section}>
-        <span style={sectionTitle}>Cover and details</span>
+        <span style={sectionTitle}>{k === "book" ? "Chapters, cover and details" : "Cover and details"}</span>
+        {k === "book" && <BookChapters source={source} />}
         <div className="flex flex-wrap items-center gap-2">
           <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && cover.mutate(e.target.files[0])} />
           <PillButton height={40} variant="secondary" icon={<Image size={15} weight="fill" aria-hidden="true" />} disabled={cover.isPending} onClick={() => fileRef.current?.click()}>
@@ -747,18 +819,25 @@ const singular = (label: StudySourceUnitLabel) => label.replace(/s$/, "");
 
 const smallButton: CSSProperties = { color: "var(--plainMuted)", fontSize: 13.5, fontWeight: 700 };
 const smallArea: CSSProperties = { resize: "vertical", padding: "8px 10px", border: "2px solid var(--line)", borderRadius: 10, background: "var(--plain2)", color: "var(--plainText)", fontSize: 15, lineHeight: 1.45, fontFamily: "inherit" };
+const muted: CSSProperties = { fontSize: 13.5, fontWeight: 600, color: "var(--plainMuted)", lineHeight: 1.4 };
+
+/** A lesson's topics as one line of text for the closed row: "Body parts · Saying what hurts +2". */
+function topicLine(topics: TeachesTopic[]): string {
+  const shown = topics.slice(0, 2).map((t) => t.title);
+  return shown.join(" · ") + (topics.length > 2 ? ` +${topics.length - 2}` : "");
+}
 
 /**
- * One lesson: its own checkbox (completion), then the title, when it comes up on the ticket, a short description of
- * what it covers and the syllabus topics it teaches. Tapping the title expands everything: grammar points, culture, new
- * words, the edit links, and the study panel (what you studied, Claude's topic suggestions, the topics it covers). The pencils rename
- * the lesson and edit the description.
+ * One lesson, as a row of the lesson list: its checkbox, the title and when it comes up, and one quiet line of the
+ * topics it covers. Tapping the title opens it: the description, the source's own tags, the topics (Claude's links
+ * and the ones it isn't sure about), what you studied, and the edit links.
  */
 function UnitRow({
   sourceId,
   unit,
   unitLabel,
   aiMatch,
+  first,
   date,
   next,
   onToggle,
@@ -767,6 +846,7 @@ function UnitRow({
   unit: StudySourceUnit;
   unitLabel: StudySourceUnitLabel;
   aiMatch: boolean;
+  first: boolean;
   date: string | null;
   next: boolean;
   onToggle: (done: boolean) => void;
@@ -792,12 +872,9 @@ function UnitRow({
     },
     onError,
   });
-  const pending = unit.teaches.suggestions.length;
+  const { topics, suggestions } = unit.teaches;
   return (
-    <div
-      className="flex items-start gap-2.5"
-      style={{ padding: "12px 14px", borderRadius: 14, border: "2.5px solid var(--line)", background: "var(--plain)", color: "var(--plainText)" }}
-    >
+    <div className="flex items-start gap-2.5" style={{ padding: "11px 14px", borderTop: first ? "none" : "2px dashed var(--line)", background: open ? "var(--plain2)" : undefined }}>
       <button
         type="button"
         role="checkbox"
@@ -805,11 +882,11 @@ function UnitRow({
         aria-label={`${unit.title}: ${done ? "done" : "not done"}`}
         onClick={() => onToggle(!done)}
         className="flex shrink-0 cursor-pointer items-center justify-center p-0"
-        style={{ width: 24, height: 24, marginTop: 1, borderRadius: 7, border: "2.5px solid var(--line)", background: done ? "var(--mint)" : "transparent", color: "var(--onTile)" }}
+        style={{ width: 24, height: 24, marginTop: 1, borderRadius: 7, border: "2.5px solid var(--line)", background: done ? "var(--mint)" : "var(--plain)", color: "var(--onTile)" }}
       >
         {done && <Check size={13} weight="bold" aria-hidden="true" />}
       </button>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
         {title !== null ? (
           <div className="flex flex-wrap items-center gap-1.5">
             <input
@@ -843,100 +920,100 @@ function UnitRow({
             className="flex cursor-pointer flex-col gap-0.5 border-0 bg-transparent p-0 text-left"
             style={{ color: "inherit", font: "inherit" }}
           >
-            <span className="flex min-w-0 items-center gap-2" style={{ maxWidth: "100%" }}>
-              <span className={open ? "min-w-0" : "min-w-0 truncate"} style={{ fontSize: 16, fontWeight: 700, textDecoration: done ? "line-through" : "none", opacity: done ? 0.55 : 1 }}>
+            <span className="flex w-full min-w-0 items-start gap-2">
+              <span className={open ? "min-w-0 flex-1" : "line-clamp-2 min-w-0 flex-1"} style={{ fontSize: 15.5, fontWeight: 700, lineHeight: 1.35, opacity: done ? 0.55 : 1 }}>
                 {unit.position + 1}. {unit.title}
               </span>
               {date && !done && (
                 <span
                   className="shrink-0"
-                  style={{ padding: "1px 7px", borderRadius: 999, border: "2px solid var(--line)", background: next ? "var(--lemon)" : "transparent", color: next ? "var(--onTile)" : "inherit", fontSize: 12.5, fontWeight: 700 }}
+                  style={{ padding: "1px 7px", borderRadius: 999, border: "2px solid var(--line)", background: next ? "var(--lemon)" : "transparent", color: next ? "var(--onTile)" : "inherit", fontSize: 12, fontWeight: 700 }}
                 >
                   {lessonDateLabel(date)}
                 </span>
               )}
-              {pending > 0 && !open && (
-                <span className="inline-flex shrink-0 items-center gap-1" style={{ padding: "1px 7px", borderRadius: 999, border: "2px solid var(--line)", background: "var(--lilac)", color: "var(--onTile)", fontSize: 12.5, fontWeight: 700 }}>
-                  <Sparkle size={11} weight="fill" aria-hidden="true" />
-                  {pending} to review
-                </span>
-              )}
+              <CaretDown size={14} weight="bold" aria-hidden="true" className="shrink-0" style={{ marginTop: 3, transform: open ? "rotate(180deg)" : undefined, color: "var(--plainMuted)" }} />
             </span>
-            {unit.description && draft === null && (
-              <span className={open ? undefined : "line-clamp-2"} style={{ fontSize: 14.5, fontWeight: 500, lineHeight: 1.45, color: "var(--plainMuted)", whiteSpace: "pre-line" }}>
-                {unit.description}
+            {!open && (topics.length > 0 || suggestions.length > 0) && (
+              <span className="flex min-w-0 items-center gap-1.5" style={muted}>
+                {topics.length > 0 && <span className="min-w-0 truncate">{topicLine(topics)}</span>}
+                {suggestions.length > 0 && (
+                  <span className="inline-flex shrink-0 items-center gap-0.5" style={{ color: "var(--plainText)" }}>
+                    <Sparkle size={11} weight="fill" aria-hidden="true" />
+                    {suggestions.length} to check
+                  </span>
+                )}
               </span>
             )}
           </button>
         )}
-        <div style={{ marginTop: 3 }}>
-          {/* expanded, the topics are listed (and editable) in the study panel below */}
-          <TeachesSummary teaches={open ? { ...unit.teaches, topics: [] } : unit.teaches} full={open} />
-        </div>
-        {draft !== null ? (
-          <div className="flex flex-col gap-1.5" style={{ marginTop: 4 }}>
-            <textarea
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              maxLength={2000}
-              rows={3}
-              autoFocus
-              aria-label={`What ${unit.title} covers`}
-              placeholder="What this lesson covers…"
-              style={smallArea}
-            />
-            <div className="flex gap-1.5">
-              <PillButton height={34} disabled={save.isPending} onClick={() => save.mutate(draft)}>
-                Save
-              </PillButton>
-              <PillButton height={34} variant="secondary" onClick={() => setDraft(null)}>
-                Cancel
-              </PillButton>
-            </div>
-          </div>
-        ) : (
-          // edit links only on an opened row, so a long list stays a clean list of titles
-          open && (
-            <div className="flex flex-wrap gap-x-3 gap-y-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(true);
-                  setDraft(unit.description ?? "");
-                }}
-                className="flex cursor-pointer items-center gap-1 self-start border-0 bg-transparent p-0"
-                style={smallButton}
-              >
-                <PencilSimple size={12} weight="fill" aria-hidden="true" />
-                {unit.description ? "Edit description" : "Add a description"}
-              </button>
-              {title === null && (
-                <button type="button" onClick={() => setTitle(unit.title)} className="flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0" style={smallButton}>
+        {open && (
+          <div className="flex flex-col gap-2.5" style={{ marginTop: 4 }}>
+            {draft !== null ? (
+              <div className="flex flex-col gap-1.5">
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  maxLength={2000}
+                  rows={3}
+                  autoFocus
+                  aria-label={`What ${unit.title} covers`}
+                  placeholder="What this lesson covers…"
+                  style={smallArea}
+                />
+                <div className="flex gap-1.5">
+                  <PillButton height={34} disabled={save.isPending} onClick={() => save.mutate(draft)}>
+                    Save
+                  </PillButton>
+                  <PillButton height={34} variant="secondary" onClick={() => setDraft(null)}>
+                    Cancel
+                  </PillButton>
+                </div>
+              </div>
+            ) : (
+              unit.description && (
+                <span style={{ fontSize: 14.5, fontWeight: 500, lineHeight: 1.45, color: "var(--plainMuted)", whiteSpace: "pre-line" }}>{unit.description}</span>
+              )
+            )}
+            {/* the source's own tags (grammar, culture, new words); the topics get their own editable block below */}
+            <TeachesSummary teaches={{ ...unit.teaches, topics: [] }} full />
+            <UnitStudy sourceId={sourceId} unit={unit} unitLabel={unitLabel} aiMatch={aiMatch} />
+            {draft === null && (
+              <div className="flex flex-wrap gap-x-3 gap-y-1">
+                <button type="button" onClick={() => setDraft(unit.description ?? "")} className="flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0" style={smallButton}>
                   <PencilSimple size={12} weight="fill" aria-hidden="true" />
-                  Rename
+                  {unit.description ? "Edit description" : "Add a description"}
                 </button>
-              )}
-            </div>
-          )
+                {title === null && (
+                  <button type="button" onClick={() => setTitle(unit.title)} className="flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0" style={smallButton}>
+                    <PencilSimple size={12} weight="fill" aria-hidden="true" />
+                    Rename
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         )}
-        {open && <UnitStudy sourceId={sourceId} unit={unit} unitLabel={unitLabel} aiMatch={aiMatch} />}
       </div>
     </div>
   );
 }
 
+/** How long after ticking a lesson "Claude is matching…" is believable; past it the match failed or was skipped. */
+const MATCHING_GRACE_MS = 90_000;
+
 /**
- * A lesson's study panel: "What I studied" (the note), "Match to syllabus" (Claude suggests topics from it), the
- * suggestions to confirm or reject, the topics it covers (removable), and "+ Add topic" to pick one by hand. Confirmed
- * topics count once the lesson is ticked: a topic without an exercise completes, one with an exercise goes on today's
- * ticket so passing it is the last step (server: services/learning/unit-topics.ts).
+ * An open lesson's topics and note. Claude links the topics it's sure of once the lesson is ticked (server:
+ * auto-match.ts) — marked ✦ and removable like any other — and offers the ones it isn't sure about to confirm or
+ * dismiss. "+ Add topic" picks one by hand. "What I studied" saves when you leave it, and a changed note is matched
+ * again. Topics count once the lesson is done: one without an exercise completes, one with an exercise goes on
+ * today's ticket so passing it is the last step (server: unit-topics.ts).
  */
 function UnitStudy({ sourceId, unit, unitLabel, aiMatch }: { sourceId: string; unit: StudySourceUnit; unitLabel: StudySourceUnitLabel; aiMatch: boolean }) {
   const refresh = useSourceRefresh();
   const [notes, setNotes] = useState(unit.notes ?? "");
   const [picking, setPicking] = useState(false);
   const done = !!unit.completedAt;
-  const dirty = notes.trim() !== (unit.notes ?? "").trim();
   const { topics, suggestions } = unit.teaches;
   const saveNotes = useMutation({
     mutationFn: () => api.updateUnitNotes(sourceId, unit.id, notes.trim() || null),
@@ -946,7 +1023,7 @@ function UnitStudy({ sourceId, unit, unitLabel, aiMatch }: { sourceId: string; u
   const match = useMutation({
     mutationFn: () => api.matchUnitTopics(sourceId, unit.id, notes.trim() || null),
     onSuccess: (r) => {
-      if (r.found === 0) toast.info("No clear syllabus topics in that — add one by hand if you like");
+      if (r.found === 0) toast.info("Claude found no clear syllabus topics — add one by hand if you like");
       refresh();
     },
     onError,
@@ -961,107 +1038,55 @@ function UnitStudy({ sourceId, unit, unitLabel, aiMatch }: { sourceId: string; u
     onError,
   });
   const busy = change.isPending;
-  const exerciseNote = done
-    ? "Topics with an exercise go on today's ticket — pass the exercise to finish them."
-    : `Confirmed topics count when you tick this ${singular(unitLabel)}. Ones with an exercise then go on your ticket.`;
-  const iconButton = (label: string, onClick: () => void, icon: ReactNode, bg = "var(--plain)") => (
+  const commitNotes = () => {
+    if (notes.trim() !== (unit.notes ?? "").trim()) saveNotes.mutate();
+  };
+  const matching = aiMatch && done && !unit.matchedAt && (match.isPending || saveNotes.isPending || Date.now() - Date.parse(unit.completedAt!) < MATCHING_GRACE_MS);
+  const status = !aiMatch
+    ? null
+    : matching
+      ? "Claude is matching this to your syllabus…"
+      : !done
+        ? `Claude links the topics when you tick this ${singular(unitLabel)}.`
+        : null;
+  const hasExercise = [...topics, ...suggestions].some((t) => t.exercise && !passedTopic(t));
+  const tinyButton = (label: string, onClick: () => void, icon: ReactNode) => (
     <button
       type="button"
       aria-label={label}
       title={label}
       disabled={busy}
       onClick={onClick}
-      className="flex shrink-0 cursor-pointer items-center justify-center p-0"
-      style={{ width: 26, height: 26, borderRadius: 8, border: "2px solid var(--line)", background: bg, color: bg === "var(--plain)" ? "var(--plainText)" : "var(--onTile)" }}
+      className="flex shrink-0 cursor-pointer items-center border-0 bg-transparent p-0.5"
+      style={{ color: "var(--plainText)" }}
     >
       {icon}
     </button>
   );
 
   return (
-    <div className="flex flex-col gap-2" style={{ marginTop: 8, paddingTop: 8, borderTop: "2px dashed var(--line)" }}>
-      <label className="flex flex-col gap-1">
-        <span style={{ fontSize: 14, fontWeight: 700, color: "var(--plainMuted)" }}>What I studied</span>
-        <textarea
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          maxLength={5000}
-          rows={2}
-          lang="de"
-          placeholder="e.g. Dativ-Präpositionen (mit, nach, aus), Körperteile, einen Termin beim Arzt machen"
-          style={smallArea}
-        />
-      </label>
-      <div className="flex flex-wrap gap-1.5">
-        {aiMatch && (
-          <PillButton
-            height={34}
-            icon={<Sparkle size={14} weight="fill" aria-hidden="true" />}
-            disabled={match.isPending || (!notes.trim() && !unit.description)}
-            onClick={() => match.mutate()}
-          >
-            {match.isPending ? "Matching…" : "Match to syllabus"}
-          </PillButton>
-        )}
-        {dirty && (
-          <PillButton height={34} variant="secondary" disabled={saveNotes.isPending} onClick={() => saveNotes.mutate()}>
-            Save note
-          </PillButton>
-        )}
-      </div>
-
-      {suggestions.length > 0 && (
-        <div className="flex flex-col gap-1.5" style={{ padding: 8, borderRadius: 10, border: "2px solid var(--line)", background: "var(--plain2)" }}>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="flex-1" style={{ fontSize: 14, fontWeight: 700 }}>
-              Claude thinks this covers
-            </span>
-            <button type="button" disabled={busy} onClick={() => change.mutate({ confirm: suggestions.map((t) => t.id) })} className="cursor-pointer border-0 bg-transparent p-0" style={{ ...smallButton, color: "inherit" }}>
-              Confirm all
-            </button>
-            <button type="button" disabled={busy} onClick={() => change.mutate({ reject: suggestions.map((t) => t.id) })} className="cursor-pointer border-0 bg-transparent p-0" style={smallButton}>
-              Dismiss all
-            </button>
-          </div>
-          {suggestions.map((t) => (
-            <div key={t.id} className="flex items-start gap-2">
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex flex-wrap items-center gap-1">
-                  <TopicPill topic={t} />
-                  {t.confidence !== null && <span style={{ fontSize: 12.5, fontWeight: 700, color: "var(--plainMuted)" }}>{Math.round(t.confidence * 100)}%</span>}
-                </span>
-                {t.reason && <span style={{ fontSize: 13.5, fontWeight: 500, color: "var(--plainMuted)" }}>{t.reason}</span>}
-              </div>
-              {iconButton(`Confirm ${t.title}`, () => change.mutate({ confirm: [t.id] }), <Check size={13} weight="bold" aria-hidden="true" />, "var(--mint)")}
-              {iconButton(`Reject ${t.title}`, () => change.mutate({ reject: [t.id] }), <X size={13} weight="bold" aria-hidden="true" />)}
-            </div>
-          ))}
-          {suggestions.some((t) => t.exercise) && <span style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.4 }}>{exerciseNote}</span>}
-        </div>
-      )}
-
-      <div className="flex flex-col gap-1">
-        <span style={{ fontSize: 14, fontWeight: 700, color: "var(--plainMuted)" }}>Covers your topics</span>
-        {topics.length === 0 && !picking && (
-          <span style={{ fontSize: 14.5, fontWeight: 500, color: "var(--plainMuted)" }}>
-            {aiMatch ? "None yet. Write what you studied and match it, or add a topic." : "None yet. Add the topics it covers."}
-          </span>
-        )}
-        <div className="flex flex-wrap items-center gap-1">
+    <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-1.5">
+        <span style={{ fontSize: 13.5, fontWeight: 700 }}>Topics</span>
+        <div className="flex flex-wrap items-center gap-1.5">
           {topics.map((t) => (
             <span key={t.id} className="inline-flex items-center gap-0.5">
-              <TopicPill topic={t} suffix={t.exercise && !passedTopic(t) ? " · exercise" : undefined} />
-              <button
-                type="button"
-                aria-label={`Remove ${t.title}`}
-                title="Remove"
-                disabled={busy}
-                onClick={() => change.mutate({ remove: [t.id] })}
-                className="flex cursor-pointer items-center border-0 bg-transparent p-0.5"
-                style={{ color: "var(--plainMuted)" }}
-              >
-                <X size={12} weight="bold" aria-hidden="true" />
-              </button>
+              <TopicPill topic={t} suffix={t.exercise && !passedTopic(t) ? " · exercise" : undefined} byClaude={t.byClaude} />
+              {tinyButton(`Remove ${t.title}`, () => change.mutate({ remove: [t.id] }), <X size={12} weight="bold" aria-hidden="true" style={{ color: "var(--plainMuted)" }} />)}
+            </span>
+          ))}
+          {suggestions.map((t) => (
+            <span
+              key={t.id}
+              className="inline-flex items-center gap-1"
+              title={t.reason ? `Claude isn't sure: ${t.reason}` : "Claude isn't sure about this one"}
+              style={{ padding: "1px 4px 1px 8px", borderRadius: 999, border: "2px dashed var(--line)", fontSize: 13, fontWeight: 700, lineHeight: 1.35 }}
+            >
+              <Sparkle size={11} weight="fill" aria-hidden="true" />
+              {t.title}
+              <span style={{ opacity: 0.6 }}>· {t.level.toUpperCase()}?</span>
+              {tinyButton(`Yes, it covers ${t.title}`, () => change.mutate({ confirm: [t.id] }), <Check size={13} weight="bold" aria-hidden="true" />)}
+              {tinyButton(`No, it doesn't cover ${t.title}`, () => change.mutate({ reject: [t.id] }), <X size={12} weight="bold" aria-hidden="true" />)}
             </span>
           ))}
           {!picking && (
@@ -1071,7 +1096,6 @@ function UnitStudy({ sourceId, unit, unitLabel, aiMatch }: { sourceId: string; u
             </button>
           )}
         </div>
-        {topics.some((t) => t.exercise && !passedTopic(t)) && suggestions.length === 0 && <span style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.4 }}>{exerciseNote}</span>}
         {picking && (
           <TopicPicker
             exclude={new Set([...topics, ...suggestions].map((t) => t.id))}
@@ -1080,7 +1104,34 @@ function UnitStudy({ sourceId, unit, unitLabel, aiMatch }: { sourceId: string; u
             onClose={() => setPicking(false)}
           />
         )}
+        {status && <span style={muted}>{status}</span>}
+        {!status && aiMatch && done && !unit.matchedAt && (
+          <button type="button" disabled={match.isPending} onClick={() => match.mutate()} className="flex cursor-pointer items-center gap-1 self-start border-0 bg-transparent p-0" style={smallButton}>
+            <Sparkle size={12} weight="fill" aria-hidden="true" />
+            Match with Claude now
+          </button>
+        )}
+        {suggestions.length > 0 && <span style={muted}>✦ dashed = Claude isn't sure. Tap ✓ if it's right.</span>}
+        {hasExercise && (
+          <span style={muted}>{done ? "Topics with an exercise go on today's ticket: pass the exercise to finish them." : `Topics with an exercise go on your ticket once you tick this ${singular(unitLabel)}.`}</span>
+        )}
       </div>
+      <label className="flex flex-col gap-1">
+        <span style={{ fontSize: 13.5, fontWeight: 700 }}>
+          What I studied <span style={{ fontWeight: 600, color: "var(--plainMuted)" }}>· {aiMatch ? "helps Claude match it" : "optional"}</span>
+        </span>
+        <textarea
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          onBlur={commitNotes}
+          maxLength={5000}
+          rows={2}
+          lang="de"
+          placeholder="e.g. Dativ-Präpositionen (mit, nach, aus), Körperteile, einen Termin beim Arzt machen"
+          style={smallArea}
+        />
+        {saveNotes.isPending && <span style={muted}>Saving…</span>}
+      </label>
     </div>
   );
 }
@@ -1212,14 +1263,15 @@ const looksLikeIsbn = (s: string) => /^(97[89])?\d{9}[\dXx]$/.test(s.replace(/[\
  * table of contents for titled chapters. The preview shows what
  * was found and fills only the fields you left empty; everything stays editable, and a failed lookup says so.
  */
-export function AddSourceModal({ stations, defaultStationKey, onClose }: { stations: Station[]; defaultStationKey: string | null; onClose: () => void }) {
+export function AddSourceModal({ stations, onClose }: { stations: Station[]; onClose: () => void }) {
   const refresh = useSourceRefresh();
   const [kind, setKind] = useState<SourceKind>("video");
   const [title, setTitle] = useState("");
   const [provider, setProvider] = useState("");
   const [count, setCount] = useState("");
   const [url, setUrl] = useState("");
-  const [station, setStation] = useState<string | null>(defaultStationKey);
+  // null = automatic (server: auto-match.ts autoPickStation, then source-station.ts)
+  const [station, setStation] = useState<string | null>(null);
   const [found, setFound] = useState<SourcePreview | null>(null);
   const [contents, setContents] = useState("");
   // a book picked from a title search's runners-up: looked up (and saved) by its ISBN from then on
@@ -1471,16 +1523,19 @@ export function AddSourceModal({ stations, defaultStationKey, onClose }: { stati
       <div className="flex shrink-0 flex-col gap-2">
         <span style={eyebrow}>Fuel for station</span>
         <div className="flex flex-wrap gap-1.5">
+          <Chip size="sm" selected={station === null} onClick={() => setStation(null)}>
+            <Sparkle size={12} weight="fill" aria-hidden="true" /> Automatic
+          </Chip>
           {stations.map((s, i) => (
             <Chip key={s.key} size="sm" selected={station === s.key} onClick={() => setStation(s.key)}>
               Station {s.index}
               {i === 0 ? " · now" : ""}
             </Chip>
           ))}
-          <Chip size="sm" selected={station === null} onClick={() => setStation(null)}>
-            No station
-          </Chip>
         </div>
+        {station === null && (
+          <span style={{ fontSize: 13, fontWeight: 600 }}>Claude picks one from the title and chapters; then it follows the topics its lessons cover.</span>
+        )}
       </div>
     </Modal>
   );

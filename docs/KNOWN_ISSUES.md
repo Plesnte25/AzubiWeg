@@ -474,6 +474,27 @@ checks of each open and fixed entry above (all fixed entries still hold).
     episodes") can **List the episodes** (`PATCH /sources/:id {listUnits:true}`, `counterToUnits`): one unit per
     episode, the done ones still ticked, so each can hold what you studied.
 
+69. ✅ **Done** — **Matching without a button, an automatic station, a tidier source window** (user, 2026-12-05:
+    "Couldn't reach claude … it should be done automatically", the station "is what we are trying to automate", "make
+    sources page less messy"). The live error was the Anthropic account having **no credit** (400 "credit balance is
+    too low"), shown as "Couldn't reach Claude"; `describeApiError` now names it (and a rejected key), and
+    `aiMatchIssue()` (last lasting failure, cleared by the next call that works) reaches the Library as
+    `GET /sources`' `aiMatchIssue`: a banner in the Lessons tab with **Try again**.
+    **Auto-match** (`services/learning/auto-match.ts`): ticking a lesson (Library or ticket) runs Claude in the
+    background when it hasn't been matched since its note changed (`matchedAt` null; a changed note resets it).
+    Matches ≥ `AUTO_APPLY_CONFIDENCE` (0.8) are linked straight away (`confirmed`, origin `ai`, shown with ✦,
+    removable); the rest stay suggestions (dashed chips with ✓/✕). Every open tab refetches when it finishes (hub
+    `publish` with no origin). **Match N finished lessons with Claude** catches up lessons ticked before this.
+    **Station** (`StudySource.stationPinned`, `services/learning/source-station.ts`): unless pinned, a source fuels the
+    station most of its lessons' topics belong to (ties → earlier station), computed in `sourceViews`, so the API's
+    `stationKey` is the effective one (`stationFromTopics` says so). Before there are topics, the stored key stands:
+    Claude's pick from the title and chapter list on create (`autoPickStation`). Settings: **Automatic** or **Choose
+    by hand** (`PATCH {stationKey}` pins, `{stationAuto:true}` unpins); Add source defaults to Automatic.
+    **Tidier window**: Overview folds Next up into the header card and puts the station under What it covers; the
+    lessons are one list with dashed dividers and a single muted topic line per row (phone titles no longer cut to
+    "2. Lekti…"); an opened lesson shows Topics, then What I studied (saves on blur), then the edit links; Settings
+    merges chapters and cover into one box.
+
 **Deployed 2026-11-15** (VPS at `95ad020`, #48–53): checked against the live site afterwards — demo login 404,
 `trusted_devices` migration applied, no Clarity in the page, the live bundle matches the local build, and live sync
 confirmed by the user on laptop + phone.

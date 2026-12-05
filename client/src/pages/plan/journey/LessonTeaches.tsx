@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { BookOpen, Globe, Translate } from "@phosphor-icons/react";
+import { BookOpen, Globe, Sparkle, Translate } from "@phosphor-icons/react";
 import type { LessonTeaches, TeachesTopic } from "../../../api/types";
 
 /*
@@ -22,13 +22,14 @@ const pill: CSSProperties = {
 
 const passed = (t: TeachesTopic) => t.masteryState === "passed" || t.masteryState === "mastered";
 
-/** "Regular conjugation · A1", mint once you've passed it. */
-export function TopicPill({ topic, suffix }: { topic: TeachesTopic; suffix?: string }) {
+/** "Regular conjugation · A1", mint once you've passed it; ✦ when Claude linked it on its own. */
+export function TopicPill({ topic, suffix, byClaude = false }: { topic: TeachesTopic; suffix?: string; byClaude?: boolean }) {
   return (
     <span
       style={{ ...pill, background: passed(topic) ? "var(--mint)" : "var(--lilac)", color: "var(--onTile)" }}
-      title={passed(topic) ? "You've passed this topic" : "A topic on your plan"}
+      title={`${passed(topic) ? "You've passed this topic" : "A topic on your plan"}${byClaude ? " · linked by Claude" : ""}`}
     >
+      {byClaude && <Sparkle size={11} weight="fill" aria-label="Linked by Claude" />}
       {topic.title}
       <span style={{ opacity: 0.6 }}>· {topic.level.toUpperCase()}</span>
       {suffix && <span style={{ opacity: 0.6 }}>{suffix}</span>}

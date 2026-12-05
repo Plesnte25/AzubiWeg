@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  KEY_REJECTED,
   LIMITS,
   MAX_MATCHES,
+  OUT_OF_CREDIT,
+  buildStationMessage,
+  buildStationPrompt,
   buildSystemPrompt,
   buildUserMessage,
   candidatesFor,
+  describeApiError,
   parseMatchResponse,
+  parseStationResponse,
   takeMatchQuota,
 } from "../src/services/learning/syllabus-ai-match.js";
 
@@ -80,5 +86,39 @@ describe("takeMatchQuota", () => {
     expect(takeMatchQuota("u1", t0 + 100)).toBe(false);
     expect(takeMatchQuota("u2", t0 + 100)).toBe(true);
     expect(takeMatchQuota("u1", t0 + 3_600_001)).toBe(true);
+  });
+});
+
+describe("describeApiError", () => {
+  it("says the account is out of credit instead of 'couldn't reach'", () => {
+    const e = describeApiError(400, 'Your credit balance is too low to access the Anthropic API.');
+    expect([e.status, e.message]).toEqual([503, OUT_OF_CREDIT]);
+  });
+
+  it("tells a rejected key and a busy API apart from a network failure", () => {
+    expect(describeApiError(401, "invalid x-api-key").message).toBe(KEY_REJECTED);
+    expect(describeApiError(429, "rate limited").status).toBe(429);
+    expect(describeApiError(500, "overloaded").status).toBe(502);
+  });
+});
+
+describe("station pick", () => {
+  const keys = new Set(["a1:Wohnen", "a1:Essen"]);
+  it("accepts a listed key it's sure enough about", () => {
+    expect(parseStationResponse(JSON.stringify({ key: "a1:Essen", confidence: 0.7 }), keys)).toBe("a1:Essen");
+  });
+
+  it("rejects unknown keys, empty answers, guesses and malformed output", () => {
+    expect(parseStationResponse(JSON.stringify({ key: "b1:Arbeit", confidence: 0.9 }), keys)).toBeNull();
+    expect(parseStationResponse(JSON.stringify({ key: "", confidence: 0.9 }), keys)).toBeNull();
+    expect(parseStationResponse(JSON.stringify({ key: "a1:Essen", confidence: 0.3 }), keys)).toBeNull();
+    expect(parseStationResponse("not json", keys)).toBeNull();
+  });
+
+  it("lists stations one per line and the source's chapters numbered", () => {
+    const prompt = buildStationPrompt([{ key: "a1:Essen", level: "a1", index: 4, theme: "Essen", topics: ["Im Café", "Lebensmittel|Mengen"] }]);
+    expect(prompt.endsWith("a1:Essen|a1|4|Essen|Im Café; Lebensmittel Mengen")).toBe(true);
+    const msg = buildStationMessage({ title: "Menschen A1", type: "book", provider: "Hueber", level: "a1", notes: null, unitTitles: ["Hallo!", "Ich bin Journalist."] });
+    expect(msg).toBe("Source: Menschen A1 (book)\nBy: Hueber\nLevel: A1\nChapters / videos:\n1. Hallo!\n2. Ich bin Journalist.");
   });
 });
